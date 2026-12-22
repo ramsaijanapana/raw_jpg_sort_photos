@@ -263,6 +263,65 @@ void main() {
       expect(states.last.isLoading, isFalse);
     });
 
+    test('read two exposures at a time, the ones asked for last first',
+        () async {
+      // Whoever opens a pipe has to wait until its other end is opened too.
+      final pipes = [for (var i = 0; i < 6; i++) '${dir.path}/$i.arw'];
+      expect(Process.runSync('mkfifo', pipes).exitCode, 0);
+      addTearDown(() {
+        for (final pipe in pipes) {
+          File(pipe).openSync(mode: FileMode.write).closeSync();
+        }
+      });
+      final read = <int>[];
+
+      /// Lets the reading of these photos go on, now or once it begins.
+      void answer(List<int> photos) {
+        for (final i in photos) {
+          File(pipes[i]).open(mode: FileMode.writeOnly).then((end) {
+            read.add(i);
+            end.closeSync();
+          });
+        }
+      }
+
+      List<ProviderSubscription<Object?>> show(List<int> photos) => [
+            for (final i in photos)
+              container.listen(exifProvider(pipes[i]), (_, _) {}),
+          ];
+
+      /// Until [count] of them were read, and a little longer.
+      Future<void> wait(int count) async {
+        for (var i = 0; i < 500 && read.length < count; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+
+      final before = show([0, 1, 2]);
+      answer([2]);
+      await wait(0);
+      expect(read, isEmpty, reason: 'the first two hold it up');
+
+      for (final photo in before) {
+        photo.close();
+      }
+      show([3, 4]);
+      await wait(0);
+      show([5]);
+      answer([3, 4, 5]);
+      await wait(0);
+      expect(read, isEmpty, reason: 'nobody can call off the first two');
+
+      answer([0]);
+      await wait(4);
+      expect(read, [0, 5, 3, 4], reason: '2 is no longer on the screen');
+
+      show([2]);
+      await wait(5);
+      expect(read.last, 2);
+    }, skip: Platform.isWindows ? 'It has no such pipes.' : false);
+
     test('load again what is on screen when the folder changes', () async {
       final path = write('a.jpg', jpeg(full, exif: exifBlock(model: 'One')));
       final previews = <AsyncValue<PreviewData?>>[];
