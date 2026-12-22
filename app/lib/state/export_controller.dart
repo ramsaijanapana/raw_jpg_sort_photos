@@ -1,12 +1,15 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/cull_session.dart';
 import '../core/exporter.dart';
 import '../core/models.dart';
 import 'cull_controller.dart';
+import 'folder_paths.dart';
 import 'progress_throttle.dart';
+import 'sort_controller.dart';
 
 enum ExportPhase { idle, running, done, error }
 
@@ -41,20 +44,28 @@ class ExportController extends Notifier<ExportUiState> {
     required bool includeJpgs,
     required bool includeSidecars,
   }) async {
-    final cull = ref.read(cullControllerProvider);
-    final dir = cull.dir;
-    if (dir == null || state.phase == ExportPhase.running) return;
+    final folder = ref.read(cullControllerProvider).dir;
+    if (folder == null || state.phase == ExportPhase.running) return;
 
     _cancelRequested = false;
     state = const ExportUiState(phase: ExportPhase.running);
+    if (await _isOnTheMove(folder)) {
+      return _fail(
+        'The photos in “${p.basename(folder.path)}” are being moved right now. '
+        'Try again when that is done.',
+      );
+    }
+    if (!ref.mounted) return;
     final throttle = ProgressThrottle((progress) {
       if (!ref.mounted) return;
       state = ExportUiState(phase: ExportPhase.running, progress: progress);
     });
 
+    final cull = ref.read(cullControllerProvider);
+    final ExportResult result;
     try {
-      final result = await exportKept(
-        source: dir,
+      result = await exportKept(
+        source: cull.dir!,
         destination: Directory(destination),
         pairs: cull.pairs,
         session: CullSession(cull.flags),
@@ -63,16 +74,32 @@ class ExportController extends Notifier<ExportUiState> {
         onProgress: throttle.add,
         shouldCancel: () => _cancelRequested,
       );
-      if (!ref.mounted) return;
-      state = ExportUiState(phase: ExportPhase.done, result: result);
-    } on FileSystemException catch (e) {
-      if (!ref.mounted) return;
-      state = ExportUiState(
-        phase: ExportPhase.error,
-        message: 'Nothing was exported. ${e.osError?.message ?? e.message}: '
-            '${e.path ?? destination}',
+    } on FileSystemException {
+      return _fail(
+        '“${p.basename(destination)}” can’t be used. It may have been moved, '
+        'or its drive may be disconnected.',
       );
     }
+    if (!ref.mounted) return;
+    state = ExportUiState(phase: ExportPhase.done, result: result);
+    // The photos may have been exported to a part of the open folder.
+    await ref.read(cullControllerProvider.notifier).catchUp(destination);
+  }
+
+  /// Whether a sort, or taking one back, is moving photos of [folder].
+  Future<bool> _isOnTheMove(Directory folder) async {
+    final sort = ref.read(sortControllerProvider);
+    return sort.busy &&
+        sort.movesFiles &&
+        await sharePhotos(folder.path, sort.inputPath!);
+  }
+
+  void _fail(String why) {
+    if (!ref.mounted) return;
+    state = ExportUiState(
+      phase: ExportPhase.error,
+      message: 'Nothing was exported. $why',
+    );
   }
 
   /// Stops after the file being copied. Files already copied stay.

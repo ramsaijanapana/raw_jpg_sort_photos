@@ -13,8 +13,8 @@ import 'sort_report.dart';
 import 'sort_status.dart';
 import 'sort_words.dart';
 
-/// Why the last thing asked for did not work, unless [OutcomeWords] say so.
-class ProblemBanner extends StatelessWidget {
+/// Why the last thing the person asked for did not work.
+class ProblemBanner extends ConsumerWidget {
   const ProblemBanner(this.status, {super.key, this.padding = EdgeInsets.zero});
 
   final SortStatus status;
@@ -23,16 +23,17 @@ class ProblemBanner extends StatelessWidget {
   final EdgeInsets padding;
 
   @override
-  Widget build(BuildContext context) {
-    final message = status.state.message;
-    return status.state.phase != SortPhase.error ||
-            status.isUnreadable ||
-            message == null
-        ? const SizedBox.shrink()
-        : Padding(
-            padding: padding,
-            child: MessageBanner(message: message, tone: MessageTone.problem),
-          );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notice = status.state.notice;
+    if (notice == null) return const SizedBox.shrink();
+    return Padding(
+      padding: padding,
+      child: MessageBanner(
+        message: notice,
+        tone: MessageTone.problem,
+        onDismiss: ref.read(sortControllerProvider.notifier).dismissNotice,
+      ),
+    );
   }
 }
 
@@ -90,11 +91,9 @@ class OutcomeDrawing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final plan = status.plan;
-    if (status.result ?? status.earlier case final result?) {
-      return _report(result);
-    }
+    if (status.result case final result?) return _report(result);
     // Nobody knows what is in it.
-    if (status.isUnreadable) return const SizedBox.shrink();
+    if (status.isUnusable) return const SizedBox.shrink();
     if (plan == null) {
       return FolderDrawing(
         name: nameOf(status.output),
@@ -143,8 +142,7 @@ class OutcomeDrawing extends StatelessWidget {
   }
 
   Widget _report(SortResult result) {
-    // A sort that dealt with what an earlier one left had fewer photos ahead of
-    // it than the plan says.
+    // Photos can have come or gone since the plan was made.
     final plan = status.plan?.photoCount == result.total ? status.plan : null;
 
     int held(bool Function(String path) isKind) =>
@@ -263,7 +261,10 @@ class OutcomeNotes extends ConsumerWidget {
                   FileFailure(path: path, reason: ''),
               ],
               action: OutlinedButton(
-                onPressed: () => _bringInNumbered(ref),
+                // For these photos, not for every sort to come.
+                onPressed: () => ref
+                    .read(sortControllerProvider.notifier)
+                    .start(onConflict: ConflictPolicy.keepBoth),
                 child: Text(
                   result.conflicts.length == 1
                       ? 'Bring it in under a numbered name'
@@ -274,7 +275,7 @@ class OutcomeNotes extends ConsumerWidget {
           _FailureNotes(
             status,
             // Otherwise the main button does that, with all that is left.
-            onRetry: result.isComplete
+            onRetry: result.isComplete && status.canRetry
                 ? ref.read(sortControllerProvider.notifier).start
                 : null,
           ),
@@ -289,15 +290,5 @@ class OutcomeNotes extends ConsumerWidget {
         ],
       ],
     );
-  }
-
-  /// Runs the sort again for the photos that were held up by their names.
-  Future<void> _bringInNumbered(WidgetRef ref) async {
-    final controller = ref.read(sortControllerProvider.notifier);
-    final before = ref.read(sortControllerProvider).onConflict;
-    controller.setOnConflict(ConflictPolicy.keepBoth);
-    await controller.start();
-    // Asked for these photos, not for every sort to come.
-    controller.setOnConflict(before);
   }
 }

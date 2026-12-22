@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
@@ -49,7 +50,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  bool isCounted(SortUiState state) => state.plan != null;
+  bool isCounted(SortUiState state) => state.plan != null && !state.planning;
   bool isOver(SortUiState state) => state.phase == SortPhase.done;
 
   testWidgets('a folder is sorted in place and handed over to Review',
@@ -84,6 +85,50 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
     await tester.pump(const Duration(milliseconds: 300));
     expect(container.read(cullControllerProvider).keptCount, 1);
+  });
+
+  testWidgets('decisions that can’t be saved are not lost on the way to Review',
+      (tester) async {
+    final shoot = makeShoot();
+    final reviewed = makeShoot();
+    final container = await pumpApp(tester, folders: [shoot.path]);
+    await tester.runAsync(() async {
+      final cull = container.read(cullControllerProvider.notifier);
+      await cull.openFolder(reviewed.path);
+      Directory(p.join(reviewed.path, 'cull_session.json')).createSync();
+      await cull.setFlagAt(0, CullFlag.keep);
+    });
+    await tap(tester, container, 'Choose folder', isCounted);
+    await tap(tester, container, 'Move 3 photos', isOver);
+
+    ShellTab inFront() => container.read(shellTabProvider);
+    CullState review() => container.read(cullControllerProvider);
+    final question = find.text('Give up your latest decisions?');
+    Future<void> beAsked() async {
+      await tester.tap(find.text('Review these photos'));
+      await waitFor(tester, () => question.evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+    }
+
+    await beAsked();
+    await tester.tap(find.text('Stay here'));
+    await tester.pumpAndSettle();
+    expect(inFront(), ShellTab.sort);
+    expect(review().dir!.path, reviewed.path);
+
+    await beAsked();
+    await tester.tap(find.text('Give them up'));
+    await waitFor(tester, () => review().dir!.path == shoot.path);
+    expect(inFront(), ShellTab.review);
+
+    // From there and back again, Review stays at its photo.
+    container.read(cullControllerProvider.notifier).goto(1);
+    container.read(shellTabProvider.notifier).show(ShellTab.sort);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review these photos'));
+    await waitFor(tester, () => inFront() == ShellTab.review);
+    expect(review().loading, isFalse);
+    expect(review().index, 1);
   });
 
   testWidgets('photos copied to another folder stay where they were too',

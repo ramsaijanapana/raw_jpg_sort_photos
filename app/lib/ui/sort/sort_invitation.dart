@@ -9,12 +9,18 @@ import 'folder_drawing.dart';
 
 /// The Sort screen before a folder is chosen: all of it takes one.
 class SortInvitation extends StatefulWidget {
-  const SortInvitation({super.key, required this.onChoose, this.problem});
+  const SortInvitation({
+    super.key,
+    required this.onChoose,
+    this.problem,
+    this.onDismissProblem,
+  });
 
   final VoidCallback onChoose;
 
   /// Why the last folder could not be taken.
   final String? problem;
+  final VoidCallback? onDismissProblem;
 
   @override
   State<SortInvitation> createState() => _SortInvitationState();
@@ -36,6 +42,16 @@ class _SortInvitationState extends State<SortInvitation> {
         sheetHeight: 56,
       ),
     );
+    final problem = [
+      if (widget.problem case final message?) ...[
+        const SizedBox(height: 24),
+        MessageBanner(
+          message: message,
+          tone: MessageTone.problem,
+          onDismiss: widget.onDismissProblem,
+        ),
+      ],
+    ];
 
     return SafeArea(
       child: MouseRegion(
@@ -63,17 +79,23 @@ class _SortInvitationState extends State<SortInvitation> {
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: isWide ? 860 : 480),
                 child: isWide
-                    ? Row(
+                    ? Column(
                         children: [
-                          Expanded(child: _words(context)),
-                          const SizedBox(width: 56),
-                          const Expanded(child: drawing),
+                          Row(
+                            children: [
+                              Expanded(child: _words(context)),
+                              const SizedBox(width: 56),
+                              const Expanded(child: drawing),
+                            ],
+                          ),
+                          ...problem,
                         ],
                       )
                     : Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _words(context),
+                          ...problem,
                           const SizedBox(height: 40),
                           drawing,
                         ],
@@ -118,10 +140,6 @@ class _SortInvitationState extends State<SortInvitation> {
             'or drop one here',
             style: text.bodySmall?.copyWith(color: AppColors.inkMuted),
           ),
-        ],
-        if (widget.problem case final problem?) ...[
-          const SizedBox(height: 24),
-          MessageBanner(message: problem, tone: MessageTone.problem),
         ],
       ],
     );

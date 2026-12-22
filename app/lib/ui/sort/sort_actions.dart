@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../services/folder_access_service.dart';
 import '../../state/cull_controller.dart';
 import '../../state/shell_controller.dart';
 import '../../state/sort_controller.dart';
 import '../theme.dart';
+import '../unsaved_decisions.dart';
 import 'sort_progress.dart';
 import 'sort_status.dart';
 import 'sort_words.dart';
@@ -42,13 +44,17 @@ class MainAction extends ConsumerWidget {
           ),
           const SizedBox(width: 8),
         ],
-        Expanded(child: _button(ref, controller)),
+        Expanded(child: _button(context, ref, controller)),
       ],
     );
   }
 
-  Widget _button(WidgetRef ref, SortController controller) {
-    final (label, onPressed) = _main(ref, controller);
+  Widget _button(
+    BuildContext context,
+    WidgetRef ref,
+    SortController controller,
+  ) {
+    final (label, onPressed) = _main(context, ref, controller);
     return FilledButton(
       style: _large,
       onPressed: onPressed,
@@ -56,24 +62,25 @@ class MainAction extends ConsumerWidget {
     );
   }
 
-  (String, VoidCallback?) _main(WidgetRef ref, SortController controller) {
+  (String, VoidCallback?) _main(
+    BuildContext context,
+    WidgetRef ref,
+    SortController controller,
+  ) {
     final result = status.result;
     if (result != null && !result.isComplete) {
       return (status.carryOnLabel, controller.start);
     }
     if (status.canReview) {
-      return ('Review these photos', () => _review(ref, status.output));
+      return (
+        'Review these photos',
+        () => _review(context, ref, status.output),
+      );
     }
     if (status.isSettled) {
       return ('Sort another folder', controller.startOver);
     }
-    if (status.isUnreadable) {
-      // Reading the folder again forgets the other folder, which would turn
-      // copying into moving behind the person's back.
-      return status.state.outputPath == null
-          ? ('Try again', () => controller.setInput(status.input))
-          : ('Choose another folder', controller.pickInput);
-    }
+    if (status.isUnusable) return ('Try again', controller.refresh);
     final plan = status.plan;
     final isReady = plan != null && !plan.isEmpty && !status.state.planning;
     return (status.actionLabel, isReady ? controller.start : null);
@@ -109,7 +116,7 @@ class NextSteps extends ConsumerWidget {
           _StepTile(
             icon: Icons.photo_library_outlined,
             title: 'Review these photos',
-            onTap: () => _review(ref, status.output),
+            onTap: () => _review(context, ref, status.output),
           ),
         if (withUndo && (result?.canUndo ?? false))
           _StepTile(
@@ -149,8 +156,13 @@ class NextSteps extends ConsumerWidget {
 }
 
 /// Hands the sorted folder over to the other screen.
-void _review(WidgetRef ref, String path) {
-  unawaited(ref.read(cullControllerProvider.notifier).openFolder(path));
+Future<void> _review(BuildContext context, WidgetRef ref, String path) async {
+  final open = ref.read(cullControllerProvider).dir?.path;
+  // Review has kept up with the sort if it has the folder open.
+  if (open == null || !p.equals(open, path)) {
+    if (!await mayGiveUpDecisions(context, ref) || !context.mounted) return;
+    unawaited(ref.read(cullControllerProvider.notifier).openFolder(path));
+  }
   ref.read(shellTabProvider.notifier).show(ShellTab.review);
 }
 

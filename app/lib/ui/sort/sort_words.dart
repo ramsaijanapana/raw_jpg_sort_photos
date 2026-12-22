@@ -74,7 +74,7 @@ extension SortWords on SortStatus {
         SortPhase.undone => (title: _undone(state.undo!), detail: null),
         _ when result != null => _report(result!),
         _ when plan != null => _prospect(plan!),
-        _ when isUnreadable => _split(state.message!),
+        _ when isUnusable => _split(state.message!),
         _ => (title: 'Looking through the folder', detail: _consequence),
       };
 
@@ -130,7 +130,7 @@ extension SortWords on SortStatus {
     );
   }
 
-  /// Leaves the number to the progress. A sort that deals with what an earlier
+  /// Leaves the number to the progress. A sort that deals with what the last
   /// one left has fewer photos ahead of it than the plan says.
   Words get _running => (
         title: onlyCompares
@@ -138,7 +138,7 @@ extension SortWords on SortStatus {
             : moves
                 ? 'Moving photos'
                 : 'Copying photos',
-        detail: plan == null || earlier != null
+        detail: plan == null || result != null
             ? _consequence
             : _prospect(plan!).detail,
       );
@@ -191,9 +191,8 @@ extension SortWords on SortStatus {
   String? get staying {
     final others = _others;
     if (others == null) return null;
-    final verb = (result ?? earlier) != null
-        ? 'stayed'
-        : _for(others.count, 'stays', 'stay');
+    final verb =
+        result != null ? 'stayed' : _for(others.count, 'stays', 'stay');
     return '${others.names} $verb here';
   }
 

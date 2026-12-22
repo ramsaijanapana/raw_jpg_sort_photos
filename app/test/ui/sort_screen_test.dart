@@ -68,8 +68,9 @@ void main() {
       expect(fakeSortOf(container).asked, ['pickInput', 'pickInput']);
     });
 
-    testWidgets('it says why the last one could not be used', (tester) async {
-      await pumpApp(
+    testWidgets('it says why the last one could not be used, until told to '
+        'stop', (tester) async {
+      final container = await pumpApp(
         tester,
         sort: situations['a folder that cannot be used'],
       );
@@ -77,6 +78,8 @@ void main() {
         find.textContaining('This folder can’t be read directly'),
         findsOneWidget,
       );
+      await tester.tap(find.byTooltip('Dismiss'));
+      expect(fakeSortOf(container).asked, ['dismissNotice']);
     });
   });
 
@@ -109,43 +112,32 @@ void main() {
       expect(fakeSortOf(container).asked, ['pickOutput', 'clearOutput']);
     });
 
-    testWidgets('the folder itself picked as the other one still means moving',
+    testWidgets('another destination leaves the drawing in place meanwhile',
         (tester) async {
       await pumpApp(
         tester,
-        sort: const SortUiState(
-          inputPath: shoot,
-          outputPath: shoot,
-          plan: plan86,
-        ),
+        sort: situations['ready to copy']!.copyWith(planning: true),
       );
-      expect(isChosen(tester, 'In this folder'), isTrue);
-      expect(mainLabel(tester), 'Move 86 photos');
-    });
-
-    testWidgets('another destination leaves the drawing in place meanwhile',
-        (tester) async {
-      final container =
-          await pumpApp(tester, sort: situations['ready to move']);
-      fakeSortOf(container).show(
-        const SortUiState(
-          inputPath: shoot,
-          outputPath: backup,
-          planning: true,
-        ),
-      );
-      await tester.pump();
       expect(find.text('86 photos will be copied'), findsOneWidget);
       expect(find.text('Looking through the folder'), findsNothing);
       // The names taken there are not known yet.
       expect(mainButton(tester).onPressed, isNull);
+    });
 
-      // What is known about one folder says nothing about the next.
-      fakeSortOf(container).show(
-        const SortUiState(inputPath: '/home/anna/Next', planning: true),
+    testWidgets('a destination that is gone can be changed or looked for again',
+        (tester) async {
+      final container = await pumpApp(
+        tester,
+        sort: situations['the drive for the copies gone'],
       );
-      await tester.pump();
-      expect(find.text('Looking through the folder'), findsOneWidget);
+      expect(find.text('“Photos” can’t be used'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await tester.tap(find.byTooltip('Choose where the copies go'));
+      await tester.tap(find.text('In this folder'));
+      expect(
+        fakeSortOf(container).asked,
+        ['refresh', 'pickOutput', 'clearOutput'],
+      );
     });
   });
 
@@ -258,19 +250,7 @@ void main() {
       final container = await pumpApp(tester, sort: situations['unreadable']);
       expect(find.text('This folder can’t be read'), findsOneWidget);
       await tester.tap(find.text('Try again'));
-      expect(fakeSortOf(container).asked, ['setInput $shoot']);
-    });
-
-    testWidgets('never turns copying into moving behind the person’s back',
-        (tester) async {
-      // Reading the folder again would forget where the copies were to go.
-      final container = await pumpApp(
-        tester,
-        sort: situations['unreadable']!.copyWith(outputPath: backup),
-      );
-      expect(find.text('Try again'), findsNothing);
-      await tester.tap(find.text('Choose another folder'));
-      expect(fakeSortOf(container).asked, ['pickInput']);
+      expect(fakeSortOf(container).asked, ['refresh']);
     });
   });
 
@@ -290,22 +270,24 @@ void main() {
     expect(mainLabel(tester), 'Copy 86 photos');
   });
 
-  testWidgets('a problem is told beside what is on the screen', (tester) async {
+  testWidgets('a problem is told beside what is on the screen, until told to '
+      'stop', (tester) async {
     for (final size in [_phone, const Size(1100, 760)]) {
-      await pumpApp(tester, size: size, sort: situations['could not run']);
-      expect(find.textContaining('The sort could not run.'), findsOneWidget);
-      expect(mainLabel(tester), 'Move 86 photos');
-
-      await pumpApp(
-        tester,
-        size: size,
-        sort: situations['a bad drop after sorting'],
-      );
-      expect(
-        find.textContaining('This folder can’t be read directly.'),
-        findsOneWidget,
-      );
-      expect(find.text('86 photos moved'), findsOneWidget);
+      for (final (situation, title) in [
+        ('another folder that cannot be used', '86 photos will be moved'),
+        ('a bad drop after sorting', '86 photos moved'),
+      ]) {
+        final container =
+            await pumpApp(tester, size: size, sort: situations[situation]);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('This folder can’t be read directly.'),
+          findsOneWidget,
+        );
+        expect(find.text(title), findsOneWidget);
+        await tester.tap(find.byTooltip('Dismiss'));
+        expect(fakeSortOf(container).asked, ['dismissNotice']);
+      }
     }
   });
 
@@ -423,12 +405,33 @@ void main() {
       final container =
           await pumpApp(tester, sort: situations['with trouble']);
       await tester.tap(find.text('Bring them in under numbered names'));
+      expect(fakeSortOf(container).asked, ['start with keepBoth']);
+    });
+
+    testWidgets('does not offer to try again what can’t work', (tester) async {
+      SortUiState withFailure(String name) => SortUiState(
+            phase: SortPhase.done,
+            inputPath: shoot,
+            plan: plan86,
+            result: SortResult(
+              rawCount: 1,
+              jpgCount: 0,
+              skipped: 0,
+              moved: true,
+              outputPath: shoot,
+              moves: movesOf(1),
+              failures: [FileFailure(path: '$shoot/$name', reason: 'In use')],
+              total: name.endsWith('.xmp') ? 1 : 2,
+            ),
+          );
+      final container =
+          await pumpApp(tester, sort: withFailure('DSC04208.ARW'));
+      expect(find.text('Try again'), findsOneWidget);
+      // The photo has gone ahead, and nothing looks for its edits any more.
+      fakeSortOf(container).show(withFailure('DSC04207.xmp'));
       await tester.pump();
-      expect(fakeSortOf(container).asked, [
-        'setOnConflict keepBoth',
-        'start',
-        'setOnConflict skip',
-      ]);
+      expect(find.text('1 file could not be moved.'), findsOneWidget);
+      expect(find.text('Try again'), findsNothing);
     });
 
     testWidgets('keeps the report in view while it deals with the rest',
@@ -443,9 +446,10 @@ void main() {
       await tester.tap(find.text('Move the other 63 photos'));
       expect(fakeSortOf(container).asked, ['start']);
 
-      fakeSortOf(container).show(situations['sorting']!);
+      fakeSortOf(container).show(situations['carrying on']!);
       await tester.pump();
       expect(find.text('Moving photos'), findsOneWidget);
+      expect(find.text('9 of 63'), findsOneWidget);
       expect(find.bySemanticsLabel('RAW, 12 of 44 photos'), findsOneWidget);
     });
 

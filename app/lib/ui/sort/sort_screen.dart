@@ -23,9 +23,6 @@ class SortScreen extends ConsumerStatefulWidget {
 }
 
 class _SortScreenState extends ConsumerState<SortScreen> {
-  /// What the screen showed last.
-  SortStatus? _last;
-
   /// Of the part that holds the outcome.
   final _scroll = ScrollController();
 
@@ -49,6 +46,7 @@ class _SortScreenState extends ConsumerState<SortScreen> {
           s.result,
           s.undo,
           s.message,
+          s.notice,
           s.includeSidecars,
           s.onConflict,
         ),
@@ -64,13 +62,13 @@ class _SortScreenState extends ConsumerState<SortScreen> {
     final isWide = MediaQuery.sizeOf(context).width >= compactWidth;
     final Widget child;
     if (state.inputPath == null) {
-      _last = null;
       child = SortInvitation(
-        problem: state.message,
+        problem: state.notice,
+        onDismissProblem: controller.dismissNotice,
         onChoose: controller.pickInput,
       );
     } else {
-      final status = _last = SortStatus(state, last: _last);
+      final status = SortStatus(state);
       child = isWide
           ? _WideLayout(status, scroll: _scroll)
           : _CompactLayout(status, scroll: _scroll);

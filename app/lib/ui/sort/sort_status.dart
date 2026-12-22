@@ -1,57 +1,32 @@
-import 'dart:io';
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
-import '../../core/constants.dart';
 import '../../core/cull_session.dart';
 import '../../core/models.dart';
+import '../../core/photo_names.dart';
 import '../../state/sort_controller.dart';
+
+export '../../state/sort_runs.dart' show SortResultCounts;
 
 /// Where the sort of a chosen folder stands: a [SortUiState] together with
 /// what the screen concludes from it.
 @immutable
 class SortStatus {
-  const SortStatus._(
-    this.state, {
-    required this.plan,
-    required this.moves,
-    required this.earlier,
-  });
-
-  /// [last] is what the screen showed before. What it knew about the same
-  /// folder stays until there is something newer, so that nothing blinks.
-  factory SortStatus(SortUiState state, {SortStatus? last}) {
-    if (last?.state.inputPath != state.inputPath) last = null;
-    return SortStatus._(
-      state,
-      plan: _foundNothing(state)
-          ? const SortPlan()
-          : state.plan ?? (state.planning ? last?.plan : null),
-      moves: _movesFiles(state),
-      earlier: state.phase == SortPhase.sorting
-          ? last?.result ?? last?.earlier
-          : null,
-    );
-  }
+  const SortStatus(this.state);
 
   final SortUiState state;
 
   /// What a sort would do, as far as it is known.
-  final SortPlan? plan;
+  SortPlan? get plan => state.plan;
 
   /// Whether the photos are moved. Otherwise they are copied.
-  final bool moves;
-
-  /// What an earlier sort did, while this one deals with what it left.
-  final SortResult? earlier;
+  bool get moves => result?.moved ?? state.movesFiles;
 
   String get input => state.inputPath!;
-  String get output => state.result?.outputPath ?? state.outputPath ?? input;
+  String get output => result?.outputPath ?? state.outputPath ?? input;
 
-  /// What the last sort did, until something else is chosen.
-  SortResult? get result => _foundNothing(state) ? null : state.result;
+  /// What was done so far, until something else is chosen.
+  SortResult? get result => state.result;
 
   /// What went wrong in the last sort, or in taking it back.
   List<FileFailure> get failures => state.phase == SortPhase.undone
@@ -85,11 +60,8 @@ class SortStatus {
   /// True when there is nothing left to choose, only what to do next.
   bool get isSettled => !state.busy && (result != null || isSorted);
 
-  bool get isUnreadable =>
-      state.phase == SortPhase.error &&
-      plan == null &&
-      result == null &&
-      !state.planning;
+  /// One of the folders can't be used, and nobody is looking again right now.
+  bool get isUnusable => state.phase == SortPhase.error && !state.planning;
 
   /// Whether the destination has any of these photos to look at.
   bool get canReview =>
@@ -97,30 +69,10 @@ class SortStatus {
       (result != null &&
           (moves || result!.photoCount + result!.alreadyThere > 0));
 
-  /// The photos were gone when it came to it.
-  static bool _foundNothing(SortUiState state) =>
-      state.phase == SortPhase.empty && state.result?.stoppedReason == null;
-
-  static bool _movesFiles(SortUiState state) {
-    if (state.result case final result?) return result.moved;
-    try {
-      return state.movesFiles;
-    } on FileSystemException {
-      // Two folders cannot be compared once the drive of one is gone. They
-      // were not the same folder before either.
-      return false;
-    }
-  }
-}
-
-extension SortResultCounts on SortResult {
-  /// How many photos another try would have to deal with: those that failed,
-  /// and those that the sort never got to.
-  int get remaining => math.max(0, total - photoCount - skipped);
-
-  /// False when the sort ended before every photo had its turn.
-  bool get isComplete =>
-      remaining <= failures.where((f) => isRaw(f.path) || isJpg(f.path)).length;
+  /// Whether another sort could deal with any of the [failures]. Edits that
+  /// were left behind when their photo was moved do not come up again.
+  bool get canRetry =>
+      !moves || failures.any((failure) => isPhoto(failure.path));
 }
 
 extension FailureKinds on List<FileFailure> {

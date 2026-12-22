@@ -19,7 +19,8 @@ class SortChoices extends ConsumerWidget {
     final controller = ref.read(sortControllerProvider.notifier);
     final plan = status.plan;
     final enabled = !status.state.busy &&
-        !status.isUnreadable &&
+        // Where the copies go may be all that is wrong.
+        !(status.isUnusable && status.moves) &&
         !(plan?.isEmpty ?? false);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

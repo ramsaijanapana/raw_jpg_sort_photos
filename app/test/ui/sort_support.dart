@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -52,6 +53,7 @@ Future<ProviderContainer> pumpApp(
   SortUiState? sort,
   FolderAccessService Function(PrefsService prefs)? access,
   List<String> folders = const [],
+  List<Override> overrides = const [],
 }) async {
   resizeWindow(tester, size);
   SharedPreferences.setMockInitialValues({});
@@ -64,6 +66,7 @@ Future<ProviderContainer> pumpApp(
       if (access != null)
         folderAccessProvider.overrideWithValue(access(prefs)),
       filePickServiceProvider.overrideWithValue(_FakePicker(folders)),
+      ...overrides,
     ],
   );
   addTearDown(container.dispose);
@@ -75,6 +78,21 @@ Future<ProviderContainer> pumpApp(
   );
   await tester.pump();
   return container;
+}
+
+/// Lets the real file work behind the screen go on until [isTrue], for as long
+/// as a busy computer may need.
+Future<void> waitFor(WidgetTester tester, bool Function() isTrue) async {
+  await tester.runAsync(() async {
+    final patience = Stopwatch()..start();
+    while (!isTrue()) {
+      if (patience.elapsed > const Duration(seconds: 10)) {
+        fail('Waited too long');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+  });
 }
 
 class _FakePicker extends FilePickService {
@@ -123,7 +141,15 @@ class FakeSortController extends SortController {
       asked.add('setOnConflict ${policy.name}');
 
   @override
-  Future<void> start() async => asked.add('start');
+  Future<void> refresh() async => asked.add('refresh');
+
+  @override
+  void dismissNotice() => asked.add('dismissNotice');
+
+  @override
+  Future<void> start({ConflictPolicy? onConflict}) async => asked.add(
+        onConflict == null ? 'start' : 'start with ${onConflict.name}',
+      );
 
   @override
   void cancel() => asked.add('cancel');
@@ -174,6 +200,21 @@ SortResult get allMoved => SortResult(
       total: 86,
     );
 
+/// 23 of the 86 photos moved.
+SortResult get stopped => SortResult(
+      rawCount: 12,
+      jpgCount: 11,
+      skipped: 0,
+      moved: true,
+      outputPath: shoot,
+      cancelled: true,
+      moves: movesOf(23),
+      total: 86,
+    );
+
+const _notDirectly = 'This folder can’t be read directly. Choose one stored on '
+    'this device or on a connected drive.';
+
 /// The decisions made in Review could not follow their photos.
 const lostDecisions = FileFailure(
   path: '$shoot/cull_session.json',
@@ -203,11 +244,7 @@ SortResult get troubled => SortResult(
 /// Every phase of the Sort screen, in all the versions that look different.
 final situations = <String, SortUiState>{
   'nothing chosen': const SortUiState(),
-  'a folder that cannot be used': const SortUiState(
-    phase: SortPhase.error,
-    message: 'This folder can’t be read directly. Choose one stored on this '
-        'device or on a connected drive.',
-  ),
+  'a folder that cannot be used': const SortUiState(notice: _notDirectly),
   'counting': const SortUiState(inputPath: shoot, planning: true),
   'ready to move': const SortUiState(inputPath: shoot, plan: plan86),
   'ready to copy':
@@ -251,23 +288,17 @@ final situations = <String, SortUiState>{
     message: 'This folder can’t be read. It may have been moved, or its drive '
         'may be disconnected.',
   ),
-  'could not run': const SortUiState(
+  'the drive for the copies gone': const SortUiState(
     phase: SortPhase.error,
     inputPath: shoot,
-    plan: plan86,
-    message: 'The sort could not run. Permission denied: $shoot/RAW',
+    outputPath: backup,
+    message: '“Photos” can’t be used. It may have been moved, or its drive '
+        'may be disconnected.',
   ),
-  'photos gone when it came to it': const SortUiState(
-    phase: SortPhase.empty,
+  'another folder that cannot be used': const SortUiState(
     inputPath: shoot,
     plan: plan86,
-    result: SortResult(
-      rawCount: 0,
-      jpgCount: 0,
-      skipped: 0,
-      moved: true,
-      outputPath: shoot,
-    ),
+    notice: _notDirectly,
   ),
   'getting ready': const SortUiState(
     phase: SortPhase.sorting,
@@ -332,16 +363,7 @@ final situations = <String, SortUiState>{
     phase: SortPhase.cancelled,
     inputPath: shoot,
     plan: plan86,
-    result: SortResult(
-      rawCount: 12,
-      jpgCount: 11,
-      skipped: 0,
-      moved: true,
-      outputPath: shoot,
-      cancelled: true,
-      moves: movesOf(23),
-      total: 86,
-    ),
+    result: stopped,
   ),
   'disk full': SortUiState(
     phase: SortPhase.done,
@@ -360,13 +382,23 @@ final situations = <String, SortUiState>{
           'What is already there will not be copied twice.',
     ),
   ),
+  'carrying on': SortUiState(
+    phase: SortPhase.sorting,
+    inputPath: shoot,
+    plan: plan86,
+    result: stopped,
+    progress: const SortProgress(
+      current: 9,
+      total: 63,
+      fileName: 'DSC04238.ARW',
+    ),
+  ),
   'a bad drop after sorting': SortUiState(
-    phase: SortPhase.error,
+    phase: SortPhase.done,
     inputPath: shoot,
     plan: plan86,
     result: allMoved,
-    message: 'This folder can’t be read directly. Choose one stored on this '
-        'device or on a connected drive.',
+    notice: _notDirectly,
   ),
   'taking it back': SortUiState(
     phase: SortPhase.undoing,

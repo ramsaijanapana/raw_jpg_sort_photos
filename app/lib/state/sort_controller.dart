@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/models.dart';
 import '../core/sorter.dart';
@@ -10,6 +11,7 @@ import '../services/folder_access_service.dart';
 import '../services/prefs_service.dart';
 import 'cull_controller.dart';
 import 'progress_throttle.dart';
+import 'sort_runs.dart';
 
 // ---------------------------------------------------------------------------
 // State
@@ -17,10 +19,11 @@ import 'progress_throttle.dart';
 
 enum SortPhase {
   idle,
+
+  /// The chosen folders can't be used at the moment.
+  error,
   sorting,
   done,
-  error,
-  empty,
   cancelled,
   undoing,
   undone,
@@ -37,6 +40,7 @@ class SortUiState {
     this.result,
     this.undo,
     this.message,
+    this.notice,
     this.includeSidecars = true,
     this.onConflict = ConflictPolicy.skip,
   });
@@ -49,18 +53,26 @@ class SortUiState {
 
   /// What pressing the button would do. Null until it has been worked out.
   final SortPlan? plan;
+
+  /// Whether [plan] is being worked out, and what it says may not hold.
   final bool planning;
 
   final SortProgress? progress;
 
-  /// Set once a sort has run, cancelled ones included.
+  /// What the sort did, cancelled or not. When it was started again to deal
+  /// with what was left, everything that was done since the folders were
+  /// chosen. Stays while a sort is running that will add to it.
   final SortResult? result;
 
   /// Set when [phase] is undone.
   final UndoResult? undo;
 
-  /// Explains the phases error, empty and cancelled.
+  /// Why the folders can't be used. Set when [phase] is error.
   final String? message;
+
+  /// Why the last thing the person asked for did not work. Has nothing to do
+  /// with what else is on the screen, and goes with the next thing they do.
+  final String? notice;
 
   final bool includeSidecars;
   final ConflictPolicy onConflict;
@@ -68,11 +80,7 @@ class SortUiState {
   bool get busy => phase == SortPhase.sorting || phase == SortPhase.undoing;
 
   /// True when files will be moved rather than copied.
-  bool get movesFiles =>
-      outputPath == null ||
-      outputPath == inputPath ||
-      (inputPath != null &&
-          FileSystemEntity.identicalSync(inputPath!, outputPath!));
+  bool get movesFiles => outputPath == null;
 
   SortUiState copyWith({
     SortPhase? phase,
@@ -84,6 +92,7 @@ class SortUiState {
     Object? result = _sentinel,
     Object? undo = _sentinel,
     Object? message = _sentinel,
+    Object? notice = _sentinel,
     bool? includeSidecars,
     ConflictPolicy? onConflict,
   }) {
@@ -100,6 +109,7 @@ class SortUiState {
       result: result == _sentinel ? this.result : result as SortResult?,
       undo: undo == _sentinel ? this.undo : undo as UndoResult?,
       message: message == _sentinel ? this.message : message as String?,
+      notice: notice == _sentinel ? this.notice : notice as String?,
       includeSidecars: includeSidecars ?? this.includeSidecars,
       onConflict: onConflict ?? this.onConflict,
     );
@@ -115,6 +125,9 @@ class SortUiState {
 class SortController extends Notifier<SortUiState> {
   bool _cancelRequested = false;
   int _planGeneration = 0;
+
+  /// How [SortUiState.result] came about.
+  SortRuns? _runs;
 
   @override
   SortUiState build() {
@@ -133,13 +146,9 @@ class SortController extends Notifier<SortUiState> {
   // ---- Choosing ------------------------------------------------------------
 
   Future<void> pickInput() async {
-    if (state.busy) return;
-    final picked = await ref
-        .read(filePickServiceProvider)
-        .pickDirectory(title: 'Choose photo folder');
-    if (!ref.mounted) return;
-    if (picked.warning != null) return _fail(picked.warning!);
-    if (picked.path != null) await setInput(picked.path!);
+    if (await _pick('Choose photo folder') case final path?) {
+      await setInput(path);
+    }
   }
 
   /// Takes a folder that was dropped on the window.
@@ -147,7 +156,7 @@ class SortController extends Notifier<SortUiState> {
     if (state.busy) return;
     final checked = await FilePickService.checkFolder(path);
     if (!ref.mounted) return;
-    if (checked.warning != null) return _fail(checked.warning!);
+    if (_accept(checked) == null) return;
     await ref.read(folderAccessProvider).remember(path);
     if (ref.mounted) await setInput(path);
   }
@@ -155,15 +164,7 @@ class SortController extends Notifier<SortUiState> {
   /// Sets the folder to sort, remembers it, and starts working out a plan.
   Future<void> setInput(String path) async {
     if (state.busy) return;
-    state = state.copyWith(
-      phase: SortPhase.idle,
-      inputPath: path,
-      outputPath: null,
-      result: null,
-      undo: null,
-      message: null,
-    );
-    unawaited(_refreshPlan());
+    _use(path, null);
     try {
       await ref.read(prefsServiceProvider).setLastSortInput(path);
     } catch (_) {
@@ -172,24 +173,28 @@ class SortController extends Notifier<SortUiState> {
   }
 
   Future<void> pickOutput() async {
-    if (state.busy) return;
-    final picked = await ref
-        .read(filePickServiceProvider)
-        .pickDirectory(title: 'Choose output folder');
-    if (!ref.mounted) return;
-    if (picked.warning != null) return _fail(picked.warning!);
-    if (picked.path != null) _setOutput(picked.path);
+    final path = await _pick('Choose output folder');
+    if (path == null) return;
+    final input = state.inputPath;
+    if (input == null) return;
+    // To sort a folder into itself is to sort within it.
+    _use(input, isSameFolder(Directory(input), Directory(path)) ? null : path);
   }
 
   /// Goes back to sorting within the chosen folder.
   void clearOutput() {
-    if (!state.busy) _setOutput(null);
+    final input = state.inputPath;
+    if (!state.busy && input != null) _use(input, null);
   }
 
-  void _setOutput(String? path) {
+  void _use(String input, String? output) {
     state = state.copyWith(
       phase: SortPhase.idle,
-      outputPath: path,
+      inputPath: input,
+      outputPath: output,
+      // Stays in view until the new one is there, but says nothing about
+      // another folder.
+      plan: input == state.inputPath ? state.plan : null,
       result: null,
       undo: null,
       message: null,
@@ -197,15 +202,35 @@ class SortController extends Notifier<SortUiState> {
     unawaited(_refreshPlan());
   }
 
+  /// Lets the person choose a folder. Null when there is nothing to do.
+  Future<String?> _pick(String title) async {
+    if (state.busy) return null;
+    final picked =
+        await ref.read(filePickServiceProvider).pickDirectory(title: title);
+    return ref.mounted ? _accept(picked) : null;
+  }
+
+  /// The folder that was picked, or null, with a notice if it can't be used.
+  ///
+  /// The window for choosing does not keep anyone from using this one, so that
+  /// a sort may have been started in the meantime.
+  String? _accept(PickResult picked) {
+    if (state.busy) return null;
+    if (picked.warning case final warning?) {
+      state = state.copyWith(notice: warning);
+    }
+    return picked.path;
+  }
+
   void setIncludeSidecars(bool value) {
     if (state.busy) return;
-    state = state.copyWith(includeSidecars: value);
+    state = state.copyWith(includeSidecars: value, notice: null);
     unawaited(ref.read(prefsServiceProvider).setSortSidecars(value));
   }
 
   void setOnConflict(ConflictPolicy policy) {
     if (state.busy) return;
-    state = state.copyWith(onConflict: policy);
+    state = state.copyWith(onConflict: policy, notice: null);
     unawaited(
       ref
           .read(prefsServiceProvider)
@@ -213,115 +238,177 @@ class SortController extends Notifier<SortUiState> {
     );
   }
 
+  void dismissNotice() => state = state.copyWith(notice: null);
+
+  // ---- Looking ahead -------------------------------------------------------
+
+  /// Reads the folder again, which may have changed since, and keeps all that
+  /// was chosen. Leaves a sort and its report alone.
+  Future<void> refresh() async {
+    if (state.busy || state.result != null) return;
+    await _refreshPlan(quietly: state.plan != null);
+  }
+
   /// Works out what a sort would do. Only the newest request counts.
-  Future<void> _refreshPlan() async {
-    final generation = ++_planGeneration;
-    bool stale() => generation != _planGeneration || !ref.mounted;
-    if (stale()) return;
+  ///
+  /// Unless this happens [quietly], somebody is waiting for the answer.
+  Future<void> _refreshPlan({bool quietly = false}) async {
+    if (!ref.mounted) return;
     final input = state.inputPath;
     if (input == null) return;
-    state = state.copyWith(plan: null, planning: true);
+    final generation = ++_planGeneration;
+    bool stale() => generation != _planGeneration || !ref.mounted;
+    if (!quietly) state = state.copyWith(planning: true, notice: null);
     try {
       await ref.read(folderAccessProvider).restore(input);
+      await _expectOutput();
       final plan = await planSort(
         input: Directory(input),
         output: Directory(state.outputPath ?? input),
       );
       if (stale()) return;
-      state = state.copyWith(plan: plan, planning: false);
-    } on FileSystemException {
-      if (stale()) return;
-      state = state.copyWith(planning: false);
-      _fail(
-        'This folder can’t be read. It may have been moved, or its drive may '
-        'be disconnected.',
+      state = state.copyWith(
+        phase: state.phase == SortPhase.error ? SortPhase.idle : null,
+        plan: plan,
+        planning: false,
+        message: null,
       );
+    } on FileSystemException catch (e) {
+      if (!stale()) _giveUpOnFolders(e);
     }
   }
 
-  void _fail(String message) =>
-      state = state.copyWith(phase: SortPhase.error, message: message);
+  /// Makes sure that the folder for the copies is still there.
+  ///
+  /// The sort would create it anew. That could be on the wrong drive, and
+  /// nobody would look for photos there.
+  Future<void> _expectOutput() async {
+    final output = state.outputPath;
+    if (output != null && !await Directory(output).exists()) {
+      throw FileSystemException('Not there', output);
+    }
+  }
+
+  void _giveUpOnFolders(FileSystemException e) => state = state.copyWith(
+        phase: SortPhase.error,
+        plan: null,
+        planning: false,
+        progress: null,
+        message: _explain(e),
+      );
+
+  /// Says which of the folders can’t be used, and what the reason may be.
+  String _explain(FileSystemException e) {
+    final output = state.outputPath;
+    final what = output == null || p.equals(e.path ?? '', state.inputPath!)
+        ? 'This folder can’t be read'
+        : '“${p.basename(output)}” can’t be used';
+    return '$what. It may have been moved, or its drive may be disconnected.';
+  }
 
   // ---- Sorting -------------------------------------------------------------
 
-  Future<void> start() async {
-    if (state.busy) return;
-    final inputPath = state.inputPath;
-    if (inputPath == null) return _fail('Choose a photo folder first.');
+  /// Sorts the folder, or carries on with what the last sort left. This time
+  /// with [onConflict], if given, instead of what is set.
+  Future<void> start({ConflictPolicy? onConflict}) async {
+    final input = state.inputPath;
+    if (state.busy || input == null) return;
 
     _cancelRequested = false;
     // A plan still being worked out would describe files on the move.
     _planGeneration++;
-    state = state.copyWith(
+    final before = state.copyWith(planning: false, notice: null);
+    state = before.copyWith(
       phase: SortPhase.sorting,
-      planning: false,
       progress: null,
-      result: null,
       undo: null,
       message: null,
     );
 
+    final reached = <String>{};
+    final progress = _throttledProgress();
+    final SortResult result;
     try {
-      final result = await sortPhotos(
-        input: Directory(inputPath),
-        output: Directory(state.outputPath ?? inputPath),
+      await _expectOutput();
+      result = await sortPhotos(
+        input: Directory(input),
+        output: Directory(state.outputPath ?? input),
         includeSidecars: state.includeSidecars,
-        onConflict: state.onConflict,
-        onProgress: _throttledProgress().add,
+        onConflict: onConflict ?? state.onConflict,
+        onProgress: (update) {
+          reached.add(update.fileName);
+          progress.add(update);
+        },
         shouldCancel: () => _cancelRequested,
       );
-      if (!ref.mounted) return;
-
-      final handled = result.photoCount + result.skipped;
-      state = state.copyWith(
-        phase: result.cancelled
-            ? SortPhase.cancelled
-            : handled == 0 && result.failures.isEmpty
-                ? SortPhase.empty
-                : SortPhase.done,
-        result: result,
-        progress: null,
-        message: result.cancelled
-            ? 'Stopped after $handled of ${result.total} photos. '
-                'Photos already sorted stay where they are.'
-            : handled == 0 && result.failures.isEmpty
-                ? 'There are no RAW or JPG photos directly inside this folder.'
-                : null,
-      );
-      await _refreshReview();
     } on FileSystemException catch (e) {
       if (!ref.mounted) return;
-      state = state.copyWith(progress: null);
-      _fail(
-        'The sort could not run. ${e.osError?.message ?? e.message}'
-        '${e.path == null ? '' : ': ${e.path}'}',
-      );
+      if (before.result == null) return _giveUpOnFolders(e);
+      // Whatever was done before is still true, and can still be undone.
+      state = before.copyWith(notice: _explain(e));
+      return;
     }
+    if (!ref.mounted) return;
+
+    final earlier = before.result == null ? null : _runs;
+    if (result.total == 0 && earlier == null) {
+      // The photos went away since the plan was made.
+      state = before.copyWith(phase: SortPhase.idle, undo: null);
+      return _refreshPlan();
+    }
+    final notice = earlier != null && result.total < earlier.photosLeft
+        ? 'Some photos that were still in “${p.basename(input)}” are no longer '
+            'there.'
+        : null;
+    if (result.total == 0) {
+      // Not that the report is taken to mean that everything is done.
+      state = before.copyWith(notice: notice);
+      return;
+    }
+    final runs = earlier?.followedBy(result, reached) ??
+        SortRuns(result, reached);
+    _runs = runs;
+    state = state.copyWith(
+      phase: result.cancelled ? SortPhase.cancelled : SortPhase.done,
+      result: runs.result,
+      progress: null,
+      notice: notice,
+    );
+    await _tellReview(result.moves);
   }
 
-  /// Stops after the file being processed.
+  /// Stops after the photo being processed.
   void cancel() => _cancelRequested = true;
 
-  /// Puts the files of the last sort back where they were.
+  /// Puts the files that were sorted back where they were.
   Future<void> undo() async {
     final result = state.result;
     if (state.busy || result == null || !result.canUndo) return;
 
-    state = state.copyWith(phase: SortPhase.undoing, progress: null);
-    final undo = await undoSort(
-      result,
-      onProgress: _throttledProgress().add,
-    );
+    final before = state.copyWith(notice: null);
+    state = before.copyWith(phase: SortPhase.undoing, progress: null);
+    final UndoResult undo;
+    try {
+      undo = await undoSort(result, onProgress: _throttledProgress().add);
+    } on FileSystemException catch (e) {
+      if (ref.mounted) state = before.copyWith(notice: _explain(e));
+      return;
+    }
     if (!ref.mounted) return;
     state = state.copyWith(
       phase: SortPhase.undone,
       progress: null,
       result: null,
       undo: undo,
-      message: null,
     );
-    await _refreshReview();
-    if (ref.mounted) await _refreshPlan();
+    final left = {for (final failure in undo.failures) failure.path};
+    await Future.wait([
+      _refreshPlan(),
+      _tellReview([
+        for (final move in result.moves)
+          if (!left.contains(move.to)) FileMove(from: move.to, to: move.from),
+      ]),
+    ]);
   }
 
   /// Clears the result and lets the person choose another folder.
@@ -338,13 +425,11 @@ class SortController extends Notifier<SortUiState> {
         if (ref.mounted) state = state.copyWith(progress: progress);
       });
 
-  /// The review screen may have the folder open whose files just moved.
-  Future<void> _refreshReview() async {
-    final open = ref.read(cullControllerProvider).dir?.path;
-    if (open != null && (open == state.inputPath || open == state.outputPath)) {
-      await ref.read(cullControllerProvider.notifier).reload();
-    }
-  }
+  /// Review may show some of the photos that were moved, or the folder that
+  /// they were copied to.
+  Future<void> _tellReview(List<FileMove> moves) => ref
+      .read(cullControllerProvider.notifier)
+      .catchUp(state.outputPath ?? state.inputPath!, moves: moves);
 }
 
 final sortControllerProvider =
