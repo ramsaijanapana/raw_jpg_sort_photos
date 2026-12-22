@@ -64,6 +64,22 @@ void main() {
       expect(result.conflicts, hasLength(1));
     });
 
+    test('one that was edited since is not taken for it', () async {
+      final out = tempFolder();
+      final photo = put(shoot, 'IMG_1.DNG', '0' * 1024 * 1024)
+        ..setLastModifiedSync(DateTime(2024, 5));
+      await sortPhotos(input: shoot, output: out);
+      // Some programs write a rating into the photo, which keeps its size.
+      photo.writeAsStringSync(
+        photo.readAsStringSync().replaceRange(100000, 100001, '5'),
+      );
+
+      final result = await sortPhotos(input: shoot, output: out);
+
+      expect(result.alreadyThere, 0);
+      expect(result.conflicts, [photo.path]);
+    });
+
     test('the missing half of a photo joins it', () async {
       put(shoot, 'IMG_1.ARW', 'raw');
       put(shoot, 'IMG_1.JPG', 'jpg');
@@ -193,6 +209,113 @@ void main() {
         'RAW/IMG_1 (1).ARW': 'one',
         'RAW/IMG_2 (1).ARW': 'two',
         'RAW/IMG_2.ARW': '-> gone',
+      });
+    });
+
+    test('a photo that another program brings in meanwhile is not replaced',
+        () async {
+      for (var i = 1; i <= 3; i++) {
+        put(shoot, 'IMG_$i.ARW', 'ours $i');
+      }
+
+      final result = await sortPhotos(
+        input: shoot,
+        output: shoot,
+        onProgress: (progress) {
+          if (progress.fileName == 'IMG_1.ARW') {
+            put(shoot, 'RAW/IMG_2.ARW', 'theirs');
+          }
+        },
+      );
+
+      expect(result.rawCount, 2);
+      expect(result.failures.single.path, p.join(shoot.path, 'IMG_2.ARW'));
+      expect(result.failures.single.reason, 'Another file has taken its name');
+      expect(treeOf(shoot), {
+        'RAW/IMG_1.ARW': 'ours 1',
+        'IMG_2.ARW': 'ours 2',
+        'RAW/IMG_2.ARW': 'theirs',
+        'RAW/IMG_3.ARW': 'ours 3',
+      });
+    });
+
+    for (final (:how, :taken) in [
+      for (final how in ['moved', 'copied'])
+        for (final taken in ['RAW/IMG_2.ARW', 'JPG/IMG_2.JPG', 'RAW/IMG_2.xmp'])
+          (how: how, taken: taken),
+    ]) {
+      test('$taken does not become a part of the photo that is $how', () async {
+        final out = how == 'moved' ? shoot : tempFolder();
+        final mine = {
+          for (final name in ['IMG_1', 'IMG_2', 'IMG_3']) ...{
+            '$name.ARW': 'our raw of $name',
+            '$name.JPG': 'our jpg of $name',
+            '$name.xmp': 'our edits of $name',
+          },
+        }..forEach((name, content) => put(shoot, name, content));
+
+        final result = await sortPhotos(
+          input: shoot,
+          output: out,
+          includeSidecars: true,
+          onProgress: (progress) {
+            // As late as possible: the RAW is there when the JPG comes in.
+            final last = taken.endsWith('.ARW') ? 'IMG_2.ARW' : 'IMG_2.JPG';
+            if (progress.fileName == last) put(out, taken, 'theirs');
+          },
+        );
+
+        final displaced = p.basename(taken);
+        expect(
+          {for (final f in result.failures) p.basename(f.path): f.reason},
+          {
+            for (final name in ['IMG_2.ARW', 'IMG_2.JPG'])
+              name: 'It belongs to $displaced, whose name another file has '
+                  'taken',
+            displaced: 'Another file has taken its name',
+          },
+        );
+        expect(
+          (result.rawCount, result.jpgCount, result.sidecarCount),
+          (2, 2, 2),
+        );
+        expect(result.moves, hasLength(how == 'moved' ? 6 : 0));
+        expect(treeOf(out), {
+          for (final name in ['IMG_1', 'IMG_3']) ...{
+            'RAW/$name.ARW': mine['$name.ARW'],
+            'JPG/$name.JPG': mine['$name.JPG'],
+            'RAW/$name.xmp': mine['$name.xmp'],
+          },
+          taken: 'theirs',
+          if (how == 'moved')
+            for (final name in ['IMG_2.ARW', 'IMG_2.JPG', 'IMG_2.xmp'])
+              name: mine[name],
+        });
+      });
+    }
+
+    test('a file that cannot go back counts as sorted', () async {
+      put(shoot, 'IMG_1.ARW', 'raw');
+      put(shoot, 'IMG_1.JPG', 'jpg');
+
+      final result = await sortPhotos(
+        input: shoot,
+        output: shoot,
+        onProgress: (progress) {
+          if (progress.fileName == 'IMG_1.JPG') {
+            put(shoot, 'JPG/IMG_1.JPG', 'their jpg');
+            put(shoot, 'IMG_1.ARW', 'their raw');
+          }
+        },
+      );
+
+      expect(result.moves.single.to, p.join(shoot.path, 'RAW', 'IMG_1.ARW'));
+      expect(result.failures.single.path, p.join(shoot.path, 'IMG_1.JPG'));
+      expect(treeOf(shoot), {
+        'RAW/IMG_1.ARW': 'raw',
+        'IMG_1.JPG': 'jpg',
+        'IMG_1.ARW': 'their raw',
+        'JPG/IMG_1.JPG': 'their jpg',
       });
     });
 

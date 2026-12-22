@@ -12,17 +12,18 @@ import 'package:path/path.dart' as p;
 /// copy fails, nothing of it stays behind.
 Future<void> copyFile(File source, String target) async {
   final copy = await UnnamedCopy.of(source, target);
-  await copy.finish();
+  await copy.flush();
+  await copy.giveName();
 }
 
 /// A complete copy that has yet to reach the disk and get its name.
 ///
 /// The disk takes longer for that than copying does, so this lets the next
-/// file be copied in the meantime.
+/// photo be copied in the meantime. When any of it fails, nothing of the copy
+/// stays behind.
 class UnnamedCopy {
-  UnnamedCopy._(this._file, this._target, this.size);
+  UnnamedCopy._(this._file, this.target, this.size);
 
-  /// The first half of [copyFile].
   static Future<UnnamedCopy> of(
     File source,
     String target, {
@@ -53,20 +54,25 @@ class UnnamedCopy {
   }
 
   final File _file;
-  final String _target;
+
+  /// The path that it is to get.
+  final String target;
   final int size;
 
-  /// The second half of [copyFile].
-  Future<void> finish() async {
+  /// Waits until all of it is on the disk.
+  Future<void> flush() => _orDiscard(flushToDisk(_file.path, size));
+
+  /// Gives it its name, unless that is taken. This comes after [flush]: a
+  /// photo's name must not stand for something that can still get lost.
+  Future<void> giveName() => _orDiscard(_rename(_file, target));
+
+  Future<void> discard() => _discard(_file);
+
+  Future<void> _orDiscard(Future<void> work) async {
     try {
-      await flushToDisk(_file.path, size);
-      final type = await FileSystemEntity.type(_target, followLinks: false);
-      if (type != FileSystemEntityType.notFound) {
-        throw FileSystemException('Another file has taken its name', _target);
-      }
-      await _file.rename(_target);
+      await work;
     } catch (_) {
-      await _discard(_file);
+      await discard();
       rethrow;
     }
   }
@@ -74,11 +80,10 @@ class UnnamedCopy {
 
 /// Moves [source] to [target], a name nothing in that folder has.
 ///
-/// The caller has to know that the name is free: within a drive this is a
-/// rename, which replaces any file that has it.
+/// When something else turns out to have it, both files stay as they are.
 Future<void> moveFile(File source, String target) async {
   try {
-    await source.rename(target);
+    await _rename(source, target);
   } on FileSystemException catch (e) {
     // Only for this one reason can copying do what renaming cannot. After any
     // other error, a copy would hide a problem and double the photo.
@@ -90,19 +95,40 @@ Future<void> moveFile(File source, String target) async {
   }
 }
 
+/// Gives [file] the name [target], unless that is taken.
+///
+/// A rename replaces whatever has the name. That it was free when somebody
+/// last looked is not enough: in a big folder this can be minutes ago, and
+/// another program may have put a photo there since.
+Future<void> _rename(File file, String target) async {
+  if (await isTaken(target)) throw FileSystemException(nameTaken, target);
+  await file.rename(target);
+}
+
+/// Whether anything has the name [path], be it a link that leads nowhere.
+Future<bool> isTaken(String path) async =>
+    await FileSystemEntity.type(path, followLinks: false) !=
+    FileSystemEntityType.notFound;
+
+/// Why a file does not get a name that was still free a moment ago.
+const nameTaken = 'Another file has taken its name';
+
 Future<void> _moveToOtherDrive(File source, String target) async {
   final copy = await UnnamedCopy.of(source, target, checkEveryByte: true);
-  await copy.finish();
+  await copy.flush();
+  await copy.giveName();
   // The copy is on the disk, but its name may not be. Losing power after the
   // original is deleted must not leave a photo that nobody can find.
   await flushToDisk(target, copy.size);
   try {
     await source.delete();
-  } on FileSystemException {
+  } on FileSystemException catch (e) {
     // Leave the copy: an original that seems impossible to delete may be gone
     // after all, for example when the answer of a network drive got lost.
     throw FileSystemException(
-      'It was copied, but the original can’t be deleted',
+      e is PathAccessException && await _isLocked(source)
+          ? 'It was copied, but the original is locked'
+          : 'It was copied, but the original can’t be deleted',
       source.path,
     );
   }
@@ -117,6 +143,8 @@ Future<bool> _passesOnLock(File photo) async =>
     (Platform.isMacOS || Platform.isIOS) && await _isLocked(photo);
 
 Future<bool> _isLocked(File file) async {
+  // Opening a file that is gone would bring it back, but empty.
+  if (!await file.exists()) return false;
   try {
     // Changes nothing, but fails when nothing may be changed.
     await (await file.open(mode: FileMode.append)).close();
@@ -179,6 +207,10 @@ Future<void> flushToDisk(String path, int size) async {
 ///
 /// Hidden, and without a photo's extension, so that no program mistakes it
 /// for a photo. Short, because the real name may be as long as names can get.
+///
+/// When the app is killed, such a file stays behind for good. It is never the
+/// only copy of a photo, and nothing tells it for certain from one that another
+/// computer is writing to the same drive right now.
 String temporaryPath(String folder) =>
     p.join(folder, '.photo-sorter-$_run-${_temporaryFiles++}.tmp');
 
@@ -197,7 +229,9 @@ const _sampledBlocks = 8;
 ///
 /// Compares the sizes, then blocks spread over both files. Two frames can
 /// have exactly the same size, but not the same start, end and six places in
-/// between. Pass [everyByte] before relying on it to delete anything.
+/// between. Some programs write a rating or edits into a photo and keep its
+/// size, but not its date, so then every byte counts. Pass [everyByte] before
+/// relying on it to delete anything.
 ///
 /// A file at [theirs] that cannot be read is not the same, and neither is a
 /// link, which is worth nothing without the file it leads to. Throws a
@@ -222,7 +256,8 @@ bool _sameContent(String ours, String theirs, bool everyByte) {
     if (b.lengthSync() != size) return false;
     final blockA = Uint8List(_blockSize);
     final blockB = Uint8List(_blockSize);
-    for (final offset in _blocksToCompare(size, everyByte)) {
+    final all = everyByte || !_haveSameDate(ours, theirs);
+    for (final offset in _blocksToCompare(size, everyByte: all)) {
       a.setPositionSync(offset);
       b.setPositionSync(offset);
       final length = a.readIntoSync(blockA);
@@ -242,8 +277,21 @@ bool _sameContent(String ours, String theirs, bool everyByte) {
   }
 }
 
+/// Whether the files were last changed at the same time, as far as a memory
+/// card can tell: that stores the local time, to two seconds.
+bool _haveSameDate(String a, String b) {
+  final apart = File(a)
+      .lastModifiedSync()
+      .difference(File(b).lastModifiedSync())
+      .inSeconds
+      .abs();
+  // All time zones are multiples of a quarter of an hour apart.
+  const quarter = 15 * 60;
+  return (apart + 2) % quarter <= 4;
+}
+
 /// Where the blocks to compare start, in files of [size] bytes.
-Iterable<int> _blocksToCompare(int size, bool everyByte) =>
+Iterable<int> _blocksToCompare(int size, {required bool everyByte}) =>
     everyByte || size <= _sampledBlocks * _blockSize
         ? Iterable.generate((size / _blockSize).ceil(), (i) => i * _blockSize)
         : Iterable.generate(
@@ -311,6 +359,9 @@ Future<String> explainFailure(File file, FileSystemException error) async {
   if (_isInUse(error)) return 'Another app is using the file';
   if (error is PathAccessException || _isWriteProtected(error)) {
     return 'This folder can’t be written to';
+  }
+  if (error is PathNotFoundException) {
+    return 'The folder it belongs in is no longer there';
   }
   return systemError.message;
 }

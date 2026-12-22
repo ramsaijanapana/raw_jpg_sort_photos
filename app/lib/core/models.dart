@@ -83,7 +83,16 @@ class FileMove {
   final String from;
   final String to;
 
-  const FileMove({required this.from, required this.to});
+  /// XMP files that were next to [to] before this photo was, although their
+  /// names fit it, and when each of them was last changed. Undoing the move
+  /// leaves them where they are, unless they were changed for this photo.
+  final Map<String, DateTime> editsBefore;
+
+  const FileMove({
+    required this.from,
+    required this.to,
+    this.editsBefore = const {},
+  });
 
   @override
   String toString() => 'FileMove($from -> $to)';
@@ -94,10 +103,11 @@ class SortPlan {
   final int rawCount;
   final int jpgCount;
 
-  /// XMP sidecars whose photo is part of the sort.
+  /// XMP sidecars whose photo is part of the sort, or was sorted without them
+  /// before. The latter can be there without any photo.
   final int sidecarCount;
 
-  /// Files that will be left alone.
+  /// Files that will be left alone, except hidden ones and the app's own.
   final int otherCount;
 
   /// Photos whose name is already taken at the destination.
@@ -199,14 +209,25 @@ class SortResult {
 
 /// Result of putting the files of a sort back where they came from.
 class UndoResult {
+  /// How many of the files that the sort had moved are back.
   final int restored;
+
+  /// XMP edits that were added after the sort and went along with their
+  /// photos. Not part of [restored].
+  final int sidecarCount;
+
   final List<FileFailure> failures;
 
-  const UndoResult({required this.restored, this.failures = const []});
+  const UndoResult({
+    required this.restored,
+    this.sidecarCount = 0,
+    this.failures = const [],
+  });
 
   @override
   String toString() =>
-      'UndoResult(restored: $restored, failures: ${failures.length})';
+      'UndoResult(restored: $restored, sidecars: $sidecarCount, '
+      'failures: ${failures.length})';
 }
 
 /// Result returned after exporting kept photos.

@@ -30,6 +30,37 @@ class _FailingFile implements File {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A file on a network drive that deletes it, but whose answer gets lost.
+class _DeletedUnheard implements File {
+  _DeletedUnheard(this._file);
+
+  final File _file;
+
+  @override
+  String get path => _file.path;
+  @override
+  Future<bool> exists() => _file.exists();
+  @override
+  Future<int> length() => _file.length();
+  @override
+  Future<DateTime> lastModified() => _file.lastModified();
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
+      _file.open(mode: mode);
+  @override
+  Future<File> copy(String newPath) => _file.copy(newPath);
+  @override
+  Future<File> rename(String newPath) => _file.rename(newPath);
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    await _file.delete();
+    throw PathAccessException(path, const OSError('', 1));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// Notes what happens to files, in order.
 base class _Recorder extends IOOverrides {
   final events = <String>[];
@@ -224,7 +255,7 @@ void main() {
       final copy = await UnnamedCopy.of(photo, target('IMG_1.ARW'));
       (to.listSync().single as File).writeAsStringSync('');
 
-      await expectLater(copy.finish(), throwsA(isA<FileSystemException>()));
+      await expectLater(copy.flush(), throwsA(isA<FileSystemException>()));
       expect(treeOf(to), isEmpty);
     });
 
@@ -262,6 +293,42 @@ void main() {
 
       expect(treeOf(from), isEmpty);
       expect(treeOf(to), {'IMG_1.ARW': 'raw'});
+    });
+
+    test('never replaces a file that has the name', () async {
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+      for (final (name, content) in [
+        ('IMG_1.ARW', 'someone was faster'),
+        // Not even one of the same content: it is not ours to replace.
+        ('IMG_2.ARW', 'raw'),
+      ]) {
+        put(to, name, content);
+
+        await expectLater(
+          moveFile(photo, target(name)),
+          throwsA(
+            isA<FileSystemException>()
+                .having((e) => e.message, 'message', contains('name')),
+          ),
+        );
+      }
+      expect(treeOf(from), {'IMG_1.ARW': 'raw'});
+      expect(
+        treeOf(to),
+        {'IMG_1.ARW': 'someone was faster', 'IMG_2.ARW': 'raw'},
+      );
+    });
+
+    test('nor a link, even one that leads nowhere', () async {
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+      if (linkOrSkip(target('IMG_1.ARW'), 'gone') == null) return;
+
+      await expectLater(
+        moveFile(photo, target('IMG_1.ARW')),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(treeOf(from), {'IMG_1.ARW': 'raw'});
+      expect(treeOf(to), {'IMG_1.ARW': '-> gone'});
     });
 
     test('copies to another drive, then removes the original', () async {
@@ -316,6 +383,20 @@ void main() {
         ),
       );
       expect(treeOf(from), {'IMG_1.ARW': 'raw'});
+      expect(treeOf(other), {'IMG_1.ARW': 'raw'});
+    });
+
+    test('an original that is gone after all does not come back empty',
+        () async {
+      final other = folderOnOtherDrive();
+      if (other == null) return markTestSkipped('Needs a second drive');
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+
+      await expectLater(
+        moveFile(_DeletedUnheard(photo), p.join(other.path, 'IMG_1.ARW')),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(treeOf(from), isEmpty);
       expect(treeOf(other), {'IMG_1.ARW': 'raw'});
     });
 
@@ -443,6 +524,32 @@ void main() {
         expect(
           await sameContent(ours, theirs.path, everyByte: true),
           isFalse,
+        );
+      }
+    });
+
+    test('or when the date is another one', () async {
+      const size = 9 * 1024 * 1024;
+      final date = DateTime(2024, 5, 1, 12);
+      ours
+        ..writeAsBytesSync(Uint8List(size))
+        ..setLastModifiedSync(date);
+      // In none of the places that are compared otherwise.
+      theirs.writeAsBytesSync(Uint8List(size)..[100 * 1024] = 1);
+      for (final (apart, everyByte) in [
+        (Duration.zero, false),
+        // All that a memory card knows is the local time, to two seconds.
+        (const Duration(seconds: 2), false),
+        (const Duration(hours: -1, seconds: 1), false),
+        (const Duration(hours: 5, minutes: 45), false),
+        (const Duration(minutes: 1), true),
+        (const Duration(days: -300, minutes: 7), true),
+      ]) {
+        theirs.setLastModifiedSync(date.add(apart));
+        expect(
+          await sameContent(ours, theirs.path),
+          !everyByte,
+          reason: '$apart apart',
         );
       }
     });

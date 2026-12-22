@@ -110,20 +110,24 @@ bool makeReadOnly(Directory folder) {
 /// Protects [file] from any change, as the button in a camera and the Finder
 /// do, or skips the test where that is not possible.
 bool lockOrSkip(File file) {
-  bool run(String command, String argument) {
-    try {
-      return Process.runSync(command, [argument, file.path]).exitCode == 0;
-    } on ProcessException {
-      return false;
-    }
-  }
-
-  final (command, lock, unlock) =
-      Platform.isMacOS ? ('chflags', 'uchg', 'nouchg') : ('chattr', '+i', '-i');
-  if (run(command, lock)) {
-    addTearDown(() => run(command, unlock));
+  if (_setLock(file, true)) {
+    addTearDown(() => unlock(file));
     return true;
   }
   markTestSkipped('This system does not let the test lock files');
   return false;
+}
+
+/// Takes back what [lockOrSkip] did.
+void unlock(File file) => _setLock(file, false);
+
+bool _setLock(File file, bool locked) {
+  final (command, on, off) =
+      Platform.isMacOS ? ('chflags', 'uchg', 'nouchg') : ('chattr', '+i', '-i');
+  try {
+    final result = Process.runSync(command, [locked ? on : off, file.path]);
+    return result.exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
 }

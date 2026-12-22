@@ -33,3 +33,14 @@ String numberedName(String name, int number) {
   final stem = stemOf(name);
   return '$stem ($number)${name.substring(stem.length)}';
 }
+
+final _numberedStem = RegExp(r'^(.*) \((\d+)\)$');
+
+/// Takes a [stem] with a number apart: `IMG_1 (2)` is number 2 of `IMG_1`.
+/// Null when it has none.
+({String stem, int number})? numberIn(String stem) {
+  if (!stem.endsWith(')')) return null;
+  final match = _numberedStem.firstMatch(stem);
+  final number = int.tryParse(match?[2] ?? '');
+  return number == null ? null : (stem: match![1]!, number: number);
+}

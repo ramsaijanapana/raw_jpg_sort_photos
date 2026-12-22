@@ -44,9 +44,8 @@ class DestinationFolder {
   /// The names in use, by themselves and by how they read in lower case.
   final _names = <String, String>{};
   final _stems = <String>{};
+  final _sidecars = <String, List<String>>{};
   final _numbers = <String, Set<int>>{};
-
-  static final _numberedStem = RegExp(r'^(.*) \((\d+)\)$');
 
   /// ASCII without the `~`, see [occupantOf].
   static final _plainName = RegExp(r'^[\x00-\x7d]*$');
@@ -57,10 +56,10 @@ class DestinationFolder {
     _names[name.toLowerCase()] ??= name;
     _names[name] = name;
     _stems.add(stem);
-    if (!stem.endsWith(')')) return;
-    final match = _numberedStem.firstMatch(stem);
-    final number = int.tryParse(match?[2] ?? '');
-    if (number != null) (_numbers[match![1]!] ??= {}).add(number);
+    if (isSidecar(name)) (_sidecars[stem] ??= []).add(name);
+    if (numberIn(stem) case (:final stem, :final number)?) {
+      (_numbers[stem] ??= {}).add(number);
+    }
   }
 
   /// The name of whatever in the folder is in the way of [name], which can be
@@ -73,13 +72,20 @@ class DestinationFolder {
     if (occupant != null || _onlyPlainNames && _plainName.hasMatch(name)) {
       return occupant;
     }
-    final type =
-        await FileSystemEntity.type(p.join(path, name), followLinks: false);
-    return type == FileSystemEntityType.notFound ? null : name;
+    return await isTaken(p.join(path, name)) ? name : null;
   }
 
   /// Whether any file of a photo called [stem] is in the folder.
   bool hasStem(String stem) => _stems.contains(stem.toLowerCase());
+
+  /// The XMP files in the folder that fit the photo file [name], and when each
+  /// was last changed.
+  Future<Map<String, DateTime>> editsFitting(String name) async => {
+        for (final sidecar in _sidecars[stemOf(name).toLowerCase()] ?? const [])
+          if (isSidecarOf(sidecar, name))
+            p.join(path, sidecar):
+                (await FileStat.stat(p.join(path, sidecar))).modified,
+      };
 
   /// The numbers in use behind [stem], as in `IMG_1 (2).ARW`.
   Set<int> numbersOf(String stem) => _numbers[stem.toLowerCase()] ?? const {};
@@ -150,10 +156,14 @@ class TransferFile {
   final File file;
   final DestinationFolder folder;
 
-  /// The photo file whose edits this sidecar holds. Null for photo files.
+  /// The photo file whose edits this sidecar holds. Null for photo files, and
+  /// when the photo was in the folder before.
   final TransferFile? photo;
 
   late final String name = p.basename(file.path);
+
+  /// Whether this is a sidecar rather than a photo file.
+  late final bool isEdits = isSidecar(name);
 
   /// Null while it has not been this file's turn, and for a sidecar that
   /// stays with its photo.
@@ -165,11 +175,22 @@ class TransferFile {
   /// Whether it arrived under a numbered name.
   bool renamed = false;
 
+  /// See [FileMove.editsBefore].
+  Map<String, DateTime> editsBefore = const {};
+
   /// Why it failed.
   String? problem;
 
   /// What is in this file's place, by the number in the name.
   final _compared = <int, _Place>{};
+
+  void _leave(TransferOutcome? outcome, [String? problem]) {
+    this
+      ..outcome = outcome
+      ..target = null
+      ..renamed = false
+      ..problem = problem;
+  }
 }
 
 /// What is in the place that a file would go to.
@@ -211,7 +232,10 @@ class PhotoTransfer {
   /// Why the transfer stopped early. Null when it did not.
   String? stoppedReason;
 
-  /// The last copy, on its way to the disk.
+  /// The copies of the current photo.
+  final _copies = <TransferFile, UnnamedCopy>{};
+
+  /// The copies of the photo before that, on their way to the disk.
   Future<void> _finishing = Future.value();
 
   /// The files for which it ended with [outcome].
@@ -239,22 +263,63 @@ class PhotoTransfer {
           return;
         }
         int? number;
+        TransferFile? displaced;
         for (final (index, file) in photo.indexed) {
           beforeEach?.call(file);
           if (index == 0) number = await _chooseNumber(photo);
-          if (stoppedReason == null) await _bring(file, number);
+          if (stoppedReason == null && displaced == null) {
+            await _bring(file, number);
+            if (file.problem == nameTaken) displaced = file;
+          }
           if (stoppedReason != null) return;
         }
+        if (displaced != null) await _takeBack(photo, displaced);
+        await _finishCopies();
       }
     } finally {
+      await _finishCopies();
       await _finishing;
     }
+  }
+
+  /// Leaves all files of [photo] where they were, because another program has
+  /// taken the name of [displaced], one of them, since the folder was listed.
+  ///
+  /// The others would look like a pair with what is there now.
+  Future<void> _takeBack(
+    List<TransferFile> photo,
+    TransferFile displaced,
+  ) async {
+    for (final file in photo) {
+      final arrived = file.outcome == TransferOutcome.arrived;
+      if (!arrived && file.outcome != null) continue;
+      if (arrived && move) {
+        try {
+          await moveFile(File(file.target!), file.file.path);
+        } on FileSystemException {
+          // It has lost its old place as well, and counts as sorted.
+          continue;
+        }
+      }
+      _leaveBehind(file, displaced);
+    }
+  }
+
+  void _leaveBehind(TransferFile file, TransferFile displaced) {
+    if (file != displaced && _staysWithPhoto(file)) return file._leave(null);
+    file._leave(
+      TransferOutcome.failed,
+      file == displaced
+          ? nameTaken
+          : 'It belongs to ${displaced.name}, whose name another file has '
+              'taken',
+    );
   }
 
   /// The number that all files of [photo] get, 0 meaning their own names.
   /// Null when these are taken and the photo has to stay.
   Future<int?> _chooseNumber(List<TransferFile> photo) async {
-    final files = photo.where((file) => file.photo == null).toList();
+    final files = photo.where((file) => !file.isEdits).toList();
 
     // The photo may be there already, perhaps under a number that an earlier
     // run gave it. If only a part of it is, the rest joins that part.
@@ -326,21 +391,20 @@ class PhotoTransfer {
 
   Future<void> _bring(TransferFile file, int? number) async {
     if (_staysWithPhoto(file)) return;
-    final isPhotoFile = file.photo == null;
     final place = await _lookAt(file, number ?? 0);
     if (place == _Place.unknown) return;
     if (place == _Place.same) {
       file.outcome = TransferOutcome.alreadyThere;
-    } else if (number == null && isPhotoFile) {
+    } else if (number == null && !file.isEdits) {
       file.outcome = TransferOutcome.nameTaken;
     } else if (place == _Place.free) {
       await _transfer(file, number ?? 0);
     } else {
       file
         ..outcome = TransferOutcome.failed
-        ..problem = isPhotoFile
-            ? 'Another file has taken its name'
-            : 'Other edits of this photo are already there';
+        ..problem = file.isEdits
+            ? 'Other edits of this photo are already there'
+            : nameTaken;
     }
   }
 
@@ -359,6 +423,9 @@ class PhotoTransfer {
     try {
       await file.folder._create();
       if (move) {
+        if (!file.isEdits) {
+          file.editsBefore = await file.folder.editsFitting(name);
+        }
         await moveFile(file.file, target);
       } else {
         copy = await UnnamedCopy.of(file.file, target);
@@ -371,26 +438,52 @@ class PhotoTransfer {
       ..outcome = TransferOutcome.arrived
       ..target = target
       ..renamed = number > 0;
-    if (copy != null) {
-      await _finishing;
-      _finishing = _finish(file, copy);
-    }
+    if (copy != null) _copies[file] = copy;
   }
 
-  Future<void> _finish(TransferFile file, UnnamedCopy copy) async {
-    try {
-      await copy.finish();
-    } on FileSystemException catch (e) {
-      await _fail(file, e);
+  Future<void> _finishCopies() async {
+    await _finishing;
+    _finishing = _finish(Map.of(_copies));
+    _copies.clear();
+  }
+
+  /// Gives the [copies] of one photo their names, once all are on the disk.
+  Future<void> _finish(Map<TransferFile, UnnamedCopy> copies) async {
+    bool isComing(TransferFile file) => file.outcome == TransferOutcome.arrived;
+    for (final MapEntry(key: file, value: copy) in copies.entries) {
+      try {
+        await copy.flush();
+      } on FileSystemException catch (e) {
+        await _fail(file, e);
+      }
+    }
+    // Before the first of them gets its name and cannot lose it any more.
+    for (final MapEntry(key: file, value: copy) in copies.entries) {
+      if (isComing(file) && await isTaken(copy.target)) {
+        for (final other in copies.keys.where(isComing).toList()) {
+          _leaveBehind(other, file);
+        }
+      }
+    }
+    for (final MapEntry(key: file, value: copy) in copies.entries) {
+      if (isComing(file) && _staysWithPhoto(file)) file._leave(null);
+      if (!isComing(file)) {
+        await copy.discard();
+        continue;
+      }
+      try {
+        await copy.giveName();
+      } on FileSystemException catch (e) {
+        await _fail(file, e);
+      }
     }
   }
 
   Future<void> _fail(TransferFile file, FileSystemException error) async {
-    file
-      ..outcome = TransferOutcome.failed
-      ..target = null
-      ..renamed = false
-      ..problem = await explainFailure(file.file, error);
+    file._leave(
+      TransferOutcome.failed,
+      await explainFailure(file.file, error),
+    );
     if (isDiskFull(error)) {
       stoppedReason = 'The disk is full. Free some space, then start again. '
           'What is already there will not be copied twice.';
