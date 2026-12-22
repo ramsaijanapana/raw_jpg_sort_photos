@@ -125,7 +125,7 @@ const _destinations = {
 };
 
 /// The screens with a rail beside them on a wide window, or a bar below them
-/// on a phone.
+/// on a phone. Held sideways, a phone has no height to spare for a bar.
 class _ShellLayout extends StatelessWidget {
   const _ShellLayout({required this.tab, required this.onSelected});
 
@@ -134,7 +134,9 @@ class _ShellLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.sizeOf(context).width >= compactWidth;
+    final Size(:width, :height) = MediaQuery.sizeOf(context);
+    final isWide = width >= compactWidth;
+    final hasRail = isWide || height < lowHeight && width > height;
     final theme = Theme.of(context);
     return Theme(
       // The phone layout is made for fingers, whatever it runs on.
@@ -155,18 +157,18 @@ class _ShellLayout extends StatelessWidget {
         child: Scaffold(
           body: Row(
             children: [
-              if (isWide) ...[_rail(), const VerticalDivider()],
+              if (hasRail) ...[_rail(), const VerticalDivider()],
               Expanded(
                 child: MediaQuery.removePadding(
                   context: context,
                   // The rail already keeps clear of a notch on its side.
-                  removeLeft: isWide,
+                  removeLeft: hasRail,
                   child: _Screens(tab),
                 ),
               ),
             ],
           ),
-          bottomNavigationBar: isWide ? null : _bar(),
+          bottomNavigationBar: hasRail ? null : _bar(),
         ),
       ),
     );
@@ -184,7 +186,8 @@ class _ShellLayout extends StatelessWidget {
                 child: Icon(destination.icon),
               ),
               selectedIcon: Icon(destination.selectedIcon),
-              label: Text(destination.label),
+              // The rail itself does not tell a screen reader.
+              label: Semantics(button: true, child: Text(destination.label)),
             ),
         ],
       );

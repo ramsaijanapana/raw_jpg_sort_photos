@@ -59,6 +59,18 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
   });
 
+  testWidgets('has the rail on a phone held sideways as well', (tester) async {
+    await pumpApp(tester, size: const Size(667, 375));
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+
+    // Half the screen of an upright one is low, but has no width to spare.
+    resizeWindow(tester, const Size(390, 420));
+    await tester.pump();
+    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+
   testWidgets('goes to a screen by click, and by shortcut from either one',
       (tester) async {
     final container = await pumpApp(tester);

@@ -26,11 +26,6 @@ import 'stage_zoom.dart';
 import 'start_view.dart';
 import 'top_bar.dart';
 
-/// Below this height the bars above and below the photos would leave them too
-/// little of it. A phone held sideways has no more, nor has half the screen of
-/// an upright one.
-const _lowHeight = 540.0;
-
 /// What the bars for a mouse need at the usual text size. In narrower windows
 /// they would have no room left for the names of the folder and the photo.
 const _barWidth = 480.0;
@@ -126,7 +121,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   }
 
   Widget _screen(BuildContext context, List<PhotoPair> photos, Size size) {
-    final low = size.height < _lowHeight;
+    final low = size.height < lowHeight;
     // Only where that leaves more room for the photos than bars would.
     final beside =
         low && size.width - SideControls.widthOf(context) > size.height / 2;

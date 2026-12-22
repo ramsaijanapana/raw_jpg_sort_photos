@@ -84,6 +84,11 @@ abstract final class AppRadius {
 /// Below this width the app uses its phone layout.
 const compactWidth = 720.0;
 
+/// Below this height bars above and below the photos would leave them too
+/// little of it. A phone held sideways has no more, nor has half the screen of
+/// an upright one.
+const lowHeight = 540.0;
+
 /// How much larger than usual the person has asked their system to make text.
 double textScaleOf(BuildContext context) =>
     MediaQuery.textScalerOf(context).scale(14) / 14;
