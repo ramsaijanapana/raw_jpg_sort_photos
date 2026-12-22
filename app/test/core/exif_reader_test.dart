@@ -256,6 +256,9 @@ void main() {
         (8, 1, 'f/8'),
         (18, 10, 'f/1.8'),
         (3999, 1000, 'f/4'),
+        (95, 100, 'f/0.95'),
+        (9, 10, 'f/0.9'),
+        (999, 1000, 'f/1'),
         (0, 1, null),
         (0, 0, null),
       ]) {
@@ -302,7 +305,45 @@ void main() {
           shown,
           reason: '$numerator/$denominator',
         );
+        // A Leica M8 gives it the type for numbers that are never negative.
+        final unsigned = fraction(
+          numerator.toUnsigned(32),
+          denominator.toUnsigned(32),
+        );
+        expect(
+          summary({0x9204: unsigned})?.bias,
+          shown,
+          reason: '$numerator/$denominator without a sign',
+        );
       }
+    });
+
+    test('that no camera can mean are left out', () {
+      const most = 0xFFFFFFFF;
+      for (final (field, nonsense) in [
+        (0x829A, [(1, most), (1, 5000000), (1000000, 1), (most, 1)]),
+        (0x829D, [(1, 100), (1, most), (65535, 1), (most, 1)]),
+        (0x920A, [(1, 10), (1, most), (65535, 1), (most, 1)]),
+        (0x9204, [(100, 1), (-100 & most, 1), (0x7FFFFFFF, 1)]),
+      ]) {
+        for (final (numerator, denominator) in nonsense) {
+          expect(
+            summary({field: fraction(numerator, denominator)}),
+            isNull,
+            reason: '$numerator/$denominator in field $field',
+          );
+        }
+      }
+      expect(summary({0x8831: long(most)}), isNull);
+
+      // The main directory may know better.
+      final details = readExifSummary(tiff(Ifd({
+        0x829A: fraction(1, 60),
+        0x8769: [
+          Ifd({0x829A: fraction(1000000, 1)}),
+        ],
+      })));
+      expect(details?.shutter, '1/60s');
     });
 
     test('that are missing leave no gap in the line', () {

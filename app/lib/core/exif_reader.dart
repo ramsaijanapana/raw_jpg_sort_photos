@@ -113,13 +113,22 @@ ExifSummary? _summarize(ByteSource source) {
   return summary.isEmpty ? null : summary;
 }
 
-// Cameras write zero for what they do not know, such as the aperture of a
-// lens without electronics.
+/// [fraction] as a number, or null when it is missing or not between [least]
+/// and [most].
+///
+/// Cameras write zero for what they do not know, such as the aperture of a lens
+/// without electronics, and a damaged file can say anything.
+double? _within(double least, double most, (int, int)? fraction) {
+  if (fraction == null) return null;
+  final value = fraction.$1 / fraction.$2;
+  return value >= least && value <= most ? value : null;
+}
 
 String? _shutter((int, int)? seconds) {
-  if (seconds == null || seconds.$1 <= 0) return null;
-  final (num, den) = seconds;
-  final value = num / den;
+  // From a millionth of a second to a day.
+  final value = _within(1e-6, 86400, seconds);
+  if (value == null) return null;
+  final (num, den) = seconds!;
   // Below a second people think in 1/x. That only suits fractions that come
   // out even or nearly so: 2/3 of a second is not "1/1s" or "1/2s".
   return value >= 1 || (value >= 0.25 && den % num != 0)
@@ -128,13 +137,15 @@ String? _shutter((int, int)? seconds) {
 }
 
 String? _aperture((int, int)? number) {
-  if (number == null || number.$1 <= 0) return null;
-  return 'f/${_decimal(number.$1 / number.$2)}';
+  final value = _within(0.5, 1000, number);
+  if (value == null) return null;
+  // The few lenses beyond f/1 go by their second decimal: f/0.95 is not f/0.9.
+  return 'f/${_decimal(value, digits: value < 1 ? 2 : 1)}';
 }
 
 String? _focal((int, int)? millimeters) {
-  if (millimeters == null || millimeters.$1 <= 0) return null;
-  return '${(millimeters.$1 / millimeters.$2).round()}mm';
+  final value = _within(0.5, 50000, millimeters);
+  return value == null ? null : '${value.round()}mm';
 }
 
 String? _iso(TiffDirectory directory) {
@@ -143,7 +154,7 @@ String? _iso(TiffDirectory directory) {
   const fields = [0x8827, 0x8831, 0x8832, 0x8833];
   for (final field in fields) {
     final value = directory.integer(field) ?? 0;
-    if (value > 0 && value != 65535) return 'ISO $value';
+    if (value > 0 && value != 65535 && value < 10000000) return 'ISO $value';
   }
   return null;
 }
@@ -154,9 +165,13 @@ String? _lens(String? name) =>
 
 String? _bias((int, int)? stops) {
   if (stops == null) return null;
-  final value = _decimal((stops.$1 / stops.$2).abs());
-  if (value == '0') return null;
-  return '${stops.$1 < 0 ? '−' : '+'}$value EV';
+  // Some cameras (Leica M8) mark it as a number that is never negative. A
+  // little less than zero then looks like four billion.
+  final signed = (stops.$1.toSigned(32), stops.$2.toSigned(32));
+  final value = _within(-20, 20, signed);
+  if (value == null) return null;
+  final shown = _decimal(value.abs());
+  return shown == '0' ? null : '${value < 0 ? '−' : '+'}$shown EV';
 }
 
 DateTime? _date(String? text) {
@@ -171,8 +186,6 @@ DateTime? _date(String? text) {
   return date.month == part(2) && date.day == part(3) ? date : null;
 }
 
-/// [value] with one decimal, or none when that would be a zero.
-String _decimal(double value) {
-  final text = value.toStringAsFixed(1);
-  return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
-}
+/// [value] with up to so many [digits] after the point, but no zeros at the end.
+String _decimal(double value, {int digits = 1}) =>
+    value.toStringAsFixed(digits).replaceFirst(RegExp(r'\.?0+$'), '');
