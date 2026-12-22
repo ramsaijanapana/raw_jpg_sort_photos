@@ -1,309 +1,219 @@
+import 'dart:math';
 import 'dart:typed_data';
 
-/// A candidate JPEG byte range within a TIFF-based file.
-typedef PreviewRange = ({int offset, int length});
+import 'byte_source.dart';
 
-/// Attempts to extract an embedded JPEG preview from TIFF-based RAW files.
+/// A TIFF structure: the container of most RAW formats, and of the exposure
+/// details inside a JPEG.
 ///
-/// Handles:
-/// - Standard TIFF (II little-endian or MM big-endian, magic 42)
-/// - ORF variants (magic 0x4F52 / 0x5352)
-/// - RW2 variants (magic 0x55)
-///
-/// Walks IFD0, IFD1 (thumbnail chain), and any SubIFDs (tag 0x014A).
-/// Collects JPEG candidate data from:
-/// - Tags 0x0201/0x0202 (JPEGInterchangeFormat / JPEGInterchangeFormatLength)
-/// - Tags 0x0111/0x0117 (StripOffsets / StripByteCounts) when compression is 6 or 7
-///
-/// Returns the largest valid JPEG candidate (starts FFD8, ends FFD9), or null
-/// if none found. Never throws — all errors return null.
-Uint8List? extractTiffPreview(Uint8List bytes) {
-  try {
-    return _extractTiffPreview(bytes);
-  } catch (_) {
-    return null;
-  }
-}
+/// It is a set of directories (IFDs) that point at each other. Offsets in it
+/// count from [base], where its header is, unless a maker decided otherwise.
+class Tiff {
+  const Tiff(
+    this.source, {
+    required this.base,
+    required this.endian,
+    this.first = 0,
+  });
 
-/// Parses the TIFF IFD structure in [header] and returns candidate JPEG
-/// (offset, length) ranges, sorted largest-length first.
-///
-/// [header] may be a truncated prefix of the full file; the IFD metadata
-/// generally lives near the start, so the candidate ranges can reference
-/// offsets/lengths that extend beyond [header]. Callers are responsible for
-/// validating the ranges against the real file length and reading the bytes.
-///
-/// Never throws — returns an empty list on any error.
-List<PreviewRange> findTiffPreviewRanges(Uint8List header) {
-  try {
-    return _findTiffPreviewRanges(header);
-  } catch (_) {
-    return const [];
-  }
-}
-
-List<PreviewRange> _findTiffPreviewRanges(Uint8List bytes) {
-  if (bytes.length < 8) return const [];
-
-  final b0 = bytes[0];
-  final b1 = bytes[1];
-  bool littleEndian;
-  if (b0 == 0x49 && b1 == 0x49) {
-    littleEndian = true; // 'II'
-  } else if (b0 == 0x4D && b1 == 0x4D) {
-    littleEndian = false; // 'MM'
-  } else {
-    return const []; // Not a TIFF
+  /// The TIFF structure whose header is at [base], or null when there is none.
+  ///
+  /// The number after the byte order is not checked: Olympus and Panasonic
+  /// each have their own, and it says nothing else.
+  static Tiff? open(ByteSource source, [int base = 0]) {
+    final endian = byteOrderAt(source, base);
+    final header = source.read(base, 8);
+    if (endian == null || header == null) return null;
+    return Tiff(
+      source,
+      base: base,
+      endian: endian,
+      first: ByteData.sublistView(header).getUint32(4, endian),
+    );
   }
 
-  _readU16(bytes, 2, littleEndian); // magic — validated implicitly
-  final ifd0Offset = _readU32(bytes, 4, littleEndian);
+  /// The byte order that the `II` or `MM` at [offset] stands for, or null.
+  static Endian? byteOrderAt(ByteSource source, int offset) {
+    final mark = source.read(offset, 2);
+    if (mark == null || mark[0] != mark[1]) return null;
+    return switch (mark[0]) {
+      0x49 => Endian.little,
+      0x4D => Endian.big,
+      _ => null,
+    };
+  }
 
-  final ranges = <PreviewRange>[];
-  final visited = <int>{};
-  _walkIfdChain(bytes, ifd0Offset, littleEndian, ranges, visited, depth: 0);
+  /// More than any camera writes. A damaged file can point at thousands.
+  static const _maxDirectories = 32;
 
-  // Largest declared length first.
-  ranges.sort((a, b) => b.length.compareTo(a.length));
-  return ranges;
-}
+  final ByteSource source;
+  final int base;
+  final Endian endian;
 
-Uint8List? _extractTiffPreview(Uint8List bytes) {
-  final ranges = _findTiffPreviewRanges(bytes);
-  if (ranges.isEmpty) return null;
+  /// Offset of the main directory.
+  final int first;
 
-  final candidates = <Uint8List>[];
-  for (final range in ranges) {
-    final slice = _safeSlice(bytes, range.offset, range.offset + range.length);
-    if (slice == null) continue;
-    final trimmed = _trimToJpeg(slice);
-    if (trimmed != null) {
-      candidates.add(trimmed);
-    } else if (_isValidJpeg(slice)) {
-      candidates.add(slice);
+  /// The directory at [offset], or null when there is none. A null [offset] is
+  /// a pointer that was missing.
+  TiffDirectory? directory(int? offset) =>
+      offset == null || offset == 0 ? null : TiffDirectory._read(this, offset);
+
+  /// Every directory, the main one first: those chained to it, and the
+  /// sub-directories of each. Read only as far as the caller looks.
+  Iterable<TiffDirectory> get directories sync* {
+    final pending = [first];
+    // A damaged file can point back at a directory that was read before.
+    final seen = <int>{};
+    for (var i = 0; i < pending.length && seen.length < _maxDirectories; i++) {
+      if (!seen.add(pending[i])) continue;
+      final found = directory(pending[i]);
+      if (found == null) continue;
+      yield found;
+      pending
+        ..addAll(found.integers(0x014A, max: 16))
+        ..add(found.next);
     }
   }
 
-  if (candidates.isEmpty) return null;
-  candidates.sort((a, b) => b.length.compareTo(a.length));
-  return candidates.first;
-}
+  /// The directories with the exposure details: the one meant for them, then
+  /// the main one, where some cameras put a few.
+  List<TiffDirectory> get exif {
+    final main = directory(first);
+    return [?directory(main?.integer(0x8769)), ?main];
+  }
 
-void _walkIfdChain(
-  Uint8List bytes,
-  int offset,
-  bool le,
-  List<PreviewRange> ranges,
-  Set<int> visited, {
-  required int depth,
-}) {
-  if (depth > 8) return; // Guard against infinite loops
-  while (offset != 0 && !visited.contains(offset)) {
-    visited.add(offset);
-    offset = _walkIfd(bytes, offset, le, ranges, visited, depth: depth);
-    depth++;
+  /// How to turn the picture for display, numbered 1 to 8 as in EXIF, 1 being
+  /// upright already. Null when that is not recorded.
+  int? get orientation {
+    final value = directory(first)?.integer(0x0112);
+    return value == null || value < 1 || value > 8 ? null : value;
   }
 }
 
-/// Walks one IFD, collects candidate ranges, and returns the next-IFD offset.
-int _walkIfd(
-  Uint8List bytes,
-  int offset,
-  bool le,
-  List<PreviewRange> ranges,
-  Set<int> visited, {
-  required int depth,
-}) {
-  if (offset < 0 || offset + 2 > bytes.length) return 0;
+typedef _Field = ({int type, int offset, int length});
 
-  final entryCount = _readU16(bytes, offset, le);
-  if (entryCount == 0 || entryCount > 4096) return 0;
+/// One TIFF directory: a table of numbered fields.
+class TiffDirectory {
+  TiffDirectory._(this._tiff, this._fields, this.next);
 
-  final entriesEnd = offset + 2 + entryCount * 12;
-  if (entriesEnd + 4 > bytes.length) return 0;
+  static TiffDirectory? _read(Tiff tiff, int offset) {
+    final source = tiff.source;
+    final start = tiff.base + offset + 2;
+    final head = source.read(start - 2, 2);
+    if (head == null) return null;
+    final count = ByteData.sublistView(head).getUint16(0, tiff.endian);
+    if (count > _maxFields) return null;
+    // A file that was cut short still has the fields before the cut.
+    final size = min(count, (source.length - start) ~/ 12) * 12;
+    final table = ByteData.sublistView(source.read(start, size)!);
 
-  // Collect relevant tag values first
-  int jpegOffset = 0;
-  int jpegLength = 0;
-  int stripOffset = 0;
-  int stripByteCount = 0;
-  int compression = 0;
-
-  for (int i = 0; i < entryCount; i++) {
-    final entryOffset = offset + 2 + i * 12;
-    if (entryOffset + 12 > bytes.length) break;
-
-    final tag = _readU16(bytes, entryOffset, le);
-    final type = _readU16(bytes, entryOffset + 2, le);
-    final count = _readU32(bytes, entryOffset + 4, le);
-    final valueOrOffset = entryOffset + 8;
-
-    switch (tag) {
-      case 0x0103: // Compression
-        compression = _readTagValue(bytes, type, count, valueOrOffset, le);
-        break;
-      case 0x0111: // StripOffsets
-        stripOffset = _readTagValue(bytes, type, count, valueOrOffset, le);
-        break;
-      case 0x0117: // StripByteCounts
-        stripByteCount = _readTagValue(bytes, type, count, valueOrOffset, le);
-        break;
-      case 0x0201: // JPEGInterchangeFormat
-        jpegOffset = _readTagValue(bytes, type, count, valueOrOffset, le);
-        break;
-      case 0x0202: // JPEGInterchangeFormatLength
-        jpegLength = _readTagValue(bytes, type, count, valueOrOffset, le);
-        break;
-      case 0x014A: // SubIFD(s)
-        _processSubIfd(bytes, type, count, valueOrOffset, le, ranges, visited, depth: depth + 1);
-        break;
+    final fields = <int, _Field>{};
+    for (var at = 0; at < size; at += 12) {
+      final type = table.getUint16(at + 2, tiff.endian);
+      final length =
+          table.getUint32(at + 4, tiff.endian) * (_typeSizes[type] ?? 0);
+      if (length == 0) continue;
+      fields[table.getUint16(at, tiff.endian)] = (
+        type: type,
+        // A value of up to four bytes sits where its offset would be.
+        offset: length <= 4
+            ? start + at + 8
+            : tiff.base + table.getUint32(at + 8, tiff.endian),
+        length: length,
+      );
     }
+
+    final next = source.read(start + count * 12, 4);
+    return TiffDirectory._(
+      tiff,
+      fields,
+      next == null ? 0 : ByteData.sublistView(next).getUint32(0, tiff.endian),
+    );
   }
 
-  // JPEG interchange format candidate
-  if (jpegOffset > 0 && jpegLength > 0) {
-    ranges.add((offset: jpegOffset, length: jpegLength));
-  } else if (jpegOffset > 0) {
-    // No length given — scan for the JPEG end from offset (header buffer only).
-    final scanned = _scanJpegRangeFrom(bytes, jpegOffset);
-    if (scanned != null) ranges.add(scanned);
+  static const _maxFields = 4096;
+
+  static const _typeSizes = {
+    1: 1, // byte
+    2: 1, // text
+    3: 2, // short
+    4: 4, // long
+    5: 8, // fraction
+    6: 1, // signed byte
+    7: 1, // anything
+    8: 2, // signed short
+    9: 4, // signed long
+    10: 8, // signed fraction
+    13: 4, // directory offset
+  };
+
+  final Tiff _tiff;
+  final Map<int, _Field> _fields;
+
+  /// Offset of the next directory in the chain, or 0.
+  final int next;
+
+  /// Where the value of [tag] sits in the file, or null without that field.
+  ByteRange? location(int tag) {
+    final field = _fields[tag];
+    return field == null ? null : (offset: field.offset, length: field.length);
   }
 
-  // Strip-based JPEG (JPEG-compressed strip)
-  if (stripOffset > 0 && stripByteCount > 0 && (compression == 6 || compression == 7)) {
-    ranges.add((offset: stripOffset, length: stripByteCount));
+  /// The whole number at [index] in [tag], or null when there is none.
+  int? integer(int tag, [int index = 0]) {
+    final value = _value(tag, index);
+    if (value == null) return null;
+    return switch (_fields[tag]!.type) {
+      1 || 7 => value.getUint8(0),
+      3 => value.getUint16(0, _tiff.endian),
+      4 || 13 => value.getUint32(0, _tiff.endian),
+      6 => value.getInt8(0),
+      8 => value.getInt16(0, _tiff.endian),
+      9 => value.getInt32(0, _tiff.endian),
+      _ => null,
+    };
   }
 
-  // Return next-IFD offset
-  final nextIfdOffset = _readU32(bytes, entriesEnd, le);
-  return nextIfdOffset;
-}
+  /// The first [max] whole numbers in [tag], or as many as there are.
+  List<int> integers(int tag, {required int max}) => [
+        for (var i = 0; i < max; i++) ?integer(tag, i),
+      ];
 
-void _processSubIfd(
-  Uint8List bytes,
-  int type,
-  int count,
-  int valueOrOffset,
-  bool le,
-  List<PreviewRange> ranges,
-  Set<int> visited, {
-  required int depth,
-}) {
-  if (depth > 8) return;
-  // Each SubIFD entry is a 4-byte offset
-  // If count == 1 and fits in 4 bytes, value is inline; else it's an offset to array
-  if (count == 1) {
-    final subOffset = _readU32(bytes, valueOrOffset, le);
-    if (subOffset > 0) {
-      _walkIfdChain(bytes, subOffset, le, ranges, visited, depth: depth);
-    }
-  } else {
-    // Multiple SubIFDs: valueOrOffset is a pointer to array of offsets
-    final arrayOffset = _readU32(bytes, valueOrOffset, le);
-    for (int i = 0; i < count && i < 16; i++) {
-      final pos = arrayOffset + i * 4;
-      if (pos + 4 > bytes.length) break;
-      final subOffset = _readU32(bytes, pos, le);
-      if (subOffset > 0) {
-        _walkIfdChain(bytes, subOffset, le, ranges, visited, depth: depth);
-      }
-    }
+  /// The numerator and the (always positive) denominator in [tag]. Null when
+  /// there is none, or when it divides by zero, which is how cameras write
+  /// that they do not know.
+  (int, int)? fraction(int tag) {
+    final value = _value(tag, 0);
+    if (value == null) return null;
+    final (numerator, denominator) = switch (_fields[tag]!.type) {
+      5 => (value.getUint32(0, _tiff.endian), value.getUint32(4, _tiff.endian)),
+      10 => (value.getInt32(0, _tiff.endian), value.getInt32(4, _tiff.endian)),
+      _ => (0, 0),
+    };
+    if (denominator == 0) return null;
+    return denominator < 0
+        ? (-numerator, -denominator)
+        : (numerator, denominator);
   }
-}
 
-/// Reads a scalar tag value (first value only) given TIFF type and count.
-/// Returns 0 on any error.
-int _readTagValue(Uint8List bytes, int type, int count, int valueOrOffset, bool le) {
-  if (count == 0) return 0;
-  switch (type) {
-    case 1: // BYTE (1 byte)
-    case 6: // SBYTE
-      return _safeByte(bytes, valueOrOffset);
-    case 3: // SHORT (2 bytes)
-    case 8: // SSHORT
-      if (valueOrOffset + 2 > bytes.length) return 0;
-      return _readU16(bytes, valueOrOffset, le);
-    case 4: // LONG (4 bytes)
-    case 9: // SLONG
-      if (valueOrOffset + 4 > bytes.length) return 0;
-      return _readU32(bytes, valueOrOffset, le);
-    case 2: // ASCII
-      return 0;
-    default:
-      // For unknown types, try reading as 4-byte
-      if (valueOrOffset + 4 > bytes.length) return 0;
-      return _readU32(bytes, valueOrOffset, le);
+  /// The text in [tag] without its padding, or null when there is none.
+  String? text(int tag) {
+    final field = _fields[tag];
+    if (field == null || field.type != 2) return null;
+    // Names and dates are short. The length in a damaged file can be anything.
+    final bytes = _tiff.source.read(field.offset, min(field.length, 256));
+    if (bytes == null) return null;
+    final text =
+        String.fromCharCodes(bytes.takeWhile((byte) => byte != 0)).trim();
+    return text.isEmpty ? null : text;
   }
-}
 
-/// Returns a sublist of [bytes] from [start] to [end], or null if out of bounds.
-Uint8List? _safeSlice(Uint8List bytes, int start, int end) {
-  if (start < 0 || end <= start || end > bytes.length) return null;
-  return Uint8List.sublistView(bytes, start, end);
-}
-
-/// Returns true if [slice] is a valid JPEG (starts FFD8, ends FFD9).
-bool _isValidJpeg(Uint8List slice) {
-  if (slice.length < 4) return false;
-  if (slice[0] != 0xFF || slice[1] != 0xD8) return false;
-  if (slice[slice.length - 2] != 0xFF || slice[slice.length - 1] != 0xD9) return false;
-  return true;
-}
-
-/// Returns [slice] trimmed to a valid JPEG, tolerating trailing padding.
-///
-/// Cameras frequently pad the declared JPEGInterchangeFormatLength with
-/// 0xFF or zero bytes; the real stream ends at the last FFD9 in the slice.
-Uint8List? _trimToJpeg(Uint8List slice) {
-  if (slice.length < 4 || slice[0] != 0xFF || slice[1] != 0xD8) return null;
-  if (_isValidJpeg(slice)) return slice;
-  for (int i = slice.length - 2; i >= 2; i--) {
-    if (slice[i] == 0xFF && slice[i + 1] == 0xD9) {
-      return Uint8List.sublistView(slice, 0, i + 2);
-    }
-  }
-  return null;
-}
-
-/// Scans forward from [offset] looking for a JPEG stream (FFD8) and its EOI,
-/// returning the (offset, length) range, or null.
-PreviewRange? _scanJpegRangeFrom(Uint8List bytes, int offset) {
-  if (offset < 0 || offset + 2 > bytes.length) return null;
-  if (bytes[offset] != 0xFF || bytes[offset + 1] != 0xD8) return null;
-
-  for (int i = offset + 2; i < bytes.length - 1; i++) {
-    if (bytes[i] == 0xFF && bytes[i + 1] == 0xD9) {
-      return (offset: offset, length: i + 2 - offset);
-    }
-  }
-  return null;
-}
-
-int _safeByte(Uint8List bytes, int offset) {
-  if (offset < 0 || offset >= bytes.length) return 0;
-  return bytes[offset];
-}
-
-int _readU16(Uint8List bytes, int offset, bool le) {
-  if (offset < 0 || offset + 2 > bytes.length) return 0;
-  if (le) {
-    return bytes[offset] | (bytes[offset + 1] << 8);
-  } else {
-    return (bytes[offset] << 8) | bytes[offset + 1];
-  }
-}
-
-int _readU32(Uint8List bytes, int offset, bool le) {
-  if (offset < 0 || offset + 4 > bytes.length) return 0;
-  if (le) {
-    return bytes[offset] |
-        (bytes[offset + 1] << 8) |
-        (bytes[offset + 2] << 16) |
-        (bytes[offset + 3] << 24);
-  } else {
-    return (bytes[offset] << 24) |
-        (bytes[offset + 1] << 16) |
-        (bytes[offset + 2] << 8) |
-        bytes[offset + 3];
+  ByteData? _value(int tag, int index) {
+    final field = _fields[tag];
+    if (field == null) return null;
+    final size = _typeSizes[field.type]!;
+    if ((index + 1) * size > field.length) return null;
+    final bytes = _tiff.source.read(field.offset + index * size, size);
+    return bytes == null ? null : ByteData.sublistView(bytes);
   }
 }

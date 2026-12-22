@@ -2,6 +2,7 @@ import 'dart:io';
 // ignore_for_file: avoid_print
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:photo_sorter/core/raw_preview/byte_source.dart';
 import 'package:photo_sorter/core/raw_preview/raw_preview_extractor.dart';
 
 void main() {
@@ -41,11 +42,10 @@ void main() {
 
       for (final file in rawFiles) {
         final name = p.basename(file.path);
-        final ext = p.extension(file.path).toLowerCase();
 
         try {
           final bytes = await file.readAsBytes();
-          final result = extractPreviewBytes(bytes, ext);
+          final result = findPreview(MemorySource(bytes));
 
           if (result != null && result.length >= 4 && result[0] == 0xFF && result[1] == 0xD8) {
             successes++;

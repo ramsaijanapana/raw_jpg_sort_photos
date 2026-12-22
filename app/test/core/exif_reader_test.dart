@@ -1,9 +1,12 @@
 // ignore_for_file: avoid_print
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_sorter/core/exif_reader.dart';
+
+import 'raw_files.dart';
 
 void main() {
   group('readExifSummary — real JPEG sample', () {
@@ -135,5 +138,245 @@ void main() {
       ]);
       expect(readExifSummary(bytes), isNull);
     });
+  });
+
+  group('readExif', () {
+    late Directory dir;
+
+    setUp(() => dir = Directory.systemTemp.createTempSync('exif_test'));
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    Future<ExifSummary?> read(String name, Uint8List bytes) =>
+        readExif(File('${dir.path}/$name')..writeAsBytesSync(bytes));
+
+    void expectAll(ExifSummary? summary, String camera) {
+      expect(summary, isNotNull);
+      expect(
+        summary!.line,
+        '$camera · 1/250s · f/2.8 · ISO 400 · 50mm',
+      );
+      expect(summary.lens, 'Test 50mm F1.8');
+      expect(summary.bias, '−0.3 EV');
+      expect(summary.capturedAt, DateTime(2026, 9, 12, 9, 5, 7));
+    }
+
+    for (final MapEntry(key: format, value: (make, camera))
+        in rawFiles.entries) {
+      test('knows everything about a ${format.toUpperCase()}', () async {
+        expectAll(await read('photo.$format', make()), camera);
+      });
+    }
+
+    test('knows everything about a JPG', () async {
+      final photo = jpeg(full, exif: exifBlock());
+      expectAll(await read('photo.jpg', photo), 'Test camera');
+    });
+
+    test('finds details at the far end of a RAW file', () async {
+      final bytes = tiff(Ifd({
+        // More than a megabyte of picture data before the directory.
+        0x0100: data(filler(1500000)),
+        0x0110: text('Far away'),
+        0x8769: [exposure()],
+      }));
+      expectAll(await read('photo.dng', bytes), 'Far away');
+    });
+
+    test('finds details behind other blocks of a JPG', () async {
+      final photo = jpeg(full, exif: exifBlock());
+      final block = [0xFF, 0xE2, 0xFF, 0xFF, ...filler(65533)];
+      final bytes = joined([
+        photo.sublist(0, 2),
+        for (var i = 0; i < 6; i++) block,
+        photo.sublist(2),
+      ]);
+      expectAll(await read('photo.jpg', bytes), 'Test camera');
+    });
+
+    test('fills gaps of a Panasonic from the JPEG inside', () async {
+      final preview = jpeg((1920, 1280), exif: exifBlock());
+      final bytes = tiff(
+        Ifd({
+          0x0110: text('DMC-LX3'),
+          0x002E: data(preview),
+          0x8769: [
+            Ifd({0x829A: fraction(1, 60)}),
+          ],
+        }),
+        magic: 0x55,
+      );
+      final summary = await read('photo.rw2', bytes);
+      expect(summary!.line, 'DMC-LX3 · 1/60s · f/2.8 · ISO 400 · 50mm');
+      expect(summary.lens, 'Test 50mm F1.8');
+    });
+
+    test('answers null for files without details', () async {
+      expect(await read('empty.jpg', Uint8List(0)), isNull);
+      expect(await read('plain.jpg', jpeg(full)), isNull);
+      expect(await read('other.arw', filler(5000)), isNull);
+      expect(await readExif(File('${dir.path}/missing.jpg')), isNull);
+      expect(await readExif(File(dir.path)), isNull);
+    });
+  });
+
+  group('values', () {
+    /// What is made of a photo whose details are only these [fields].
+    ExifSummary? summary(Map<int, Object> fields) =>
+        readExifSummary(tiff(Ifd({0x8769: [Ifd(fields)]})));
+
+    test('of the shutter speed', () {
+      for (final (numerator, denominator, shown) in [
+        (1, 250, '1/250s'),
+        (10, 2500, '1/250s'),
+        (1, 8000, '1/8000s'),
+        (333, 10000, '1/30s'),
+        (1, 3, '1/3s'),
+        (2, 3, '0.7s'),
+        (4, 10, '0.4s'),
+        (1, 1, '1s'),
+        (30, 1, '30s'),
+        (13, 10, '1.3s'),
+        (25, 10, '2.5s'),
+        (0, 1, null),
+        (0, 0, null),
+        (1, 0, null),
+        (4294967295, 0, null),
+      ]) {
+        expect(
+          summary({0x829A: fraction(numerator, denominator)})?.shutter,
+          shown,
+          reason: '$numerator/$denominator',
+        );
+      }
+    });
+
+    test('of the aperture', () {
+      for (final (numerator, denominator, shown) in [
+        (28, 10, 'f/2.8'),
+        (8, 1, 'f/8'),
+        (18, 10, 'f/1.8'),
+        (3999, 1000, 'f/4'),
+        (0, 1, null),
+        (0, 0, null),
+      ]) {
+        expect(
+          summary({0x829D: fraction(numerator, denominator)})?.aperture,
+          shown,
+          reason: '$numerator/$denominator',
+        );
+      }
+    });
+
+    test('of the focal length', () {
+      for (final (numerator, denominator, shown) in [
+        (50, 1, '50mm'),
+        (6765, 1000, '7mm'),
+        (0, 1, null),
+        (0, 0, null),
+      ]) {
+        expect(
+          summary({0x920A: fraction(numerator, denominator)})?.focal,
+          shown,
+          reason: '$numerator/$denominator',
+        );
+      }
+    });
+
+    test('of the exposure compensation', () {
+      for (final (numerator, denominator, shown) in [
+        (0, 1, null),
+        (0, 0, null),
+        (1, 0, null),
+        (1, 3, '+0.3 EV'),
+        (2, 3, '+0.7 EV'),
+        (-2, 3, '−0.7 EV'),
+        (2, -3, '−0.7 EV'),
+        (1, 1, '+1 EV'),
+        (-30, 10, '−3 EV'),
+        (3, 2, '+1.5 EV'),
+        (1, 100, null),
+        (-1, 100, null),
+      ]) {
+        expect(
+          summary({0x9204: signedFraction(numerator, denominator)})?.bias,
+          shown,
+          reason: '$numerator/$denominator',
+        );
+      }
+    });
+
+    test('that are missing leave no gap in the line', () {
+      final line = summary({
+        0x829A: fraction(1, 60),
+        0x829D: fraction(0, 0),
+        0x8827: short(200),
+        0x920A: fraction(0, 1),
+      })?.line;
+      expect(line, '1/60s · ISO 200');
+    });
+
+    test('of the sensitivity above what the first field can hold', () {
+      expect(summary({0x8827: short(51200)})?.iso, 'ISO 51200');
+      for (final field in [0x8831, 0x8832, 0x8833]) {
+        for (final first in [0, 65535]) {
+          expect(
+            summary({0x8827: short(first), field: long(102400)})?.iso,
+            'ISO 102400',
+          );
+        }
+        expect(summary({field: long(102400)})?.iso, 'ISO 102400');
+      }
+      expect(summary({0x8827: short(65535)}), isNull);
+      expect(summary({0x8827: short(0)}), isNull);
+    });
+
+    test('of a lens the camera does not know', () {
+      expect(summary({0xA434: text('FE 85mm F1.8')})?.lens, 'FE 85mm F1.8');
+      expect(summary({0xA434: text('----')}), isNull);
+      expect(summary({0xA434: text('   ')}), isNull);
+    });
+
+    test('of the time the photo was taken', () {
+      final time = DateTime(2024, 2, 29, 23, 59, 58);
+      expect(
+        summary({0x9003: text('2024:02:29 23:59:58')})?.capturedAt,
+        time,
+      );
+      expect(
+        summary({0x9004: text('2024:02:29 23:59:58')})?.capturedAt,
+        time,
+      );
+      for (final unset in [
+        '0000:00:00 00:00:00',
+        '    :  :     :  :  ',
+        '2024:13:01 10:00:00',
+        '2023:02:29 10:00:00',
+        '2024:02',
+        'yesterday',
+      ]) {
+        expect(summary({0x9003: text(unset)}), isNull, reason: unset);
+      }
+    });
+  });
+
+  test('damaged files never throw', () {
+    final random = Random(2);
+    final photos = [
+      for (final (make, _) in rawFiles.values) make(),
+      jpeg(full, exif: exifBlock()),
+    ];
+    for (final photo in photos) {
+      for (var end = 0; end < photo.length; end += 29) {
+        readExifSummary(Uint8List.sublistView(photo, 0, end));
+      }
+      for (var round = 0; round < 400; round++) {
+        final bytes = Uint8List.fromList(photo);
+        for (var i = 0; i < 1 + round % 20; i++) {
+          bytes[random.nextInt(min(1500, bytes.length))] =
+              random.nextBool() ? 0xFF : random.nextInt(256);
+        }
+        readExifSummary(bytes);
+      }
+    }
   });
 }

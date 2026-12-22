@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'constants.dart';
+import 'raw_preview/byte_source.dart';
+import 'raw_preview/jpeg_scan.dart';
+import 'raw_preview/raw_layout.dart';
+import 'raw_preview/tiff_ifd.dart';
 
 /// Compact summary of EXIF metadata extracted from a photo.
 class ExifSummary {
@@ -26,7 +29,7 @@ class ExifSummary {
   /// Lens model, such as `FE 85mm F1.8`.
   final String? lens;
 
-  /// Exposure compensation, such as `+0.7 EV`. Null when it is zero.
+  /// Exposure compensation, such as `+0.7 EV` or `−1 EV`. Null when it is zero.
   final String? bias;
 
   /// Camera clock time when the photo was taken.
@@ -49,7 +52,10 @@ class ExifSummary {
       shutter == null &&
       aperture == null &&
       iso == null &&
-      focal == null;
+      focal == null &&
+      lens == null &&
+      bias == null &&
+      capturedAt == null;
 }
 
 /// Reads the exposure details of the RAW or JPG [file] in a background
@@ -58,319 +64,115 @@ class ExifSummary {
 /// Returns null when there are none or the file cannot be read. Never throws.
 Future<ExifSummary?> readExif(File file) {
   final path = file.path;
-  return Isolate.run(() async {
+  return Isolate.run(() {
     try {
-      final raf = await File(path).open();
+      final file = File(path).openSync();
       try {
-        final limit = isRaw(path) ? 512 * 1024 : 256 * 1024;
-        final length = await raf.length();
-        return readExifSummary(
-          await raf.read(length < limit ? length : limit),
-        );
+        return _summarize(FileSource(file));
       } finally {
-        await raf.close();
+        file.closeSync();
       }
-    } catch (_) {
+    } on FileSystemException {
       return null;
     }
   });
 }
 
-/// Parses EXIF metadata from [bytes] (JPEG or TIFF-based RAW).
+/// Reads the exposure details from the [bytes] of a RAW or JPG file.
 ///
-/// Returns null when no EXIF data is found or on any error. Never throws.
-ExifSummary? readExifSummary(Uint8List bytes) {
-  try {
-    return _readExifSummary(bytes);
-  } catch (_) {
+/// Returns null when there are none. Never throws.
+ExifSummary? readExifSummary(Uint8List bytes) =>
+    _summarize(MemorySource(bytes));
+
+ExifSummary? _summarize(ByteSource source) {
+  final jpeg = JpegHeader.read(source, (offset: 0, length: source.length));
+  final directories =
+      jpeg == null ? RawLayout.read(source)?.exif : jpeg.exif?.exif;
+  if (directories == null) return null;
+
+  T? first<T>(T? Function(TiffDirectory directory) read) {
+    for (final directory in directories) {
+      if (read(directory) case final value?) return value;
+    }
     return null;
-  }
-}
-
-ExifSummary? _readExifSummary(Uint8List bytes) {
-  if (bytes.length < 12) return null;
-
-  // ── Detect format ──────────────────────────────────────────────────────────
-  if (bytes[0] == 0xFF && bytes[1] == 0xD8) {
-    // JPEG: scan APP1 (FFE1) segments for 'Exif\0\0' marker
-    return _parseJpegExif(bytes);
-  }
-
-  // TIFF-based RAW (II or MM)
-  if ((bytes[0] == 0x49 && bytes[1] == 0x49) ||
-      (bytes[0] == 0x4D && bytes[1] == 0x4D)) {
-    return _parseTiffExif(bytes, 0);
-  }
-
-  return null;
-}
-
-// ─── JPEG parsing ─────────────────────────────────────────────────────────────
-
-ExifSummary? _parseJpegExif(Uint8List bytes) {
-  int pos = 2; // skip SOI FF D8
-  while (pos + 4 <= bytes.length) {
-    if (bytes[pos] != 0xFF) break;
-    final marker = bytes[pos + 1];
-    if (marker == 0xD9 || marker == 0xDA) break; // EOI / SOS
-
-    if (pos + 4 > bytes.length) break;
-    final segLen = _u16be(bytes, pos + 2); // segment length includes the 2 length bytes
-    final segEnd = pos + 2 + segLen;
-
-    if (marker == 0xE1 && segLen >= 8) {
-      // APP1 — check for 'Exif\0\0'
-      final dataStart = pos + 4;
-      if (dataStart + 6 <= bytes.length &&
-          bytes[dataStart] == 0x45 && // 'E'
-          bytes[dataStart + 1] == 0x78 && // 'x'
-          bytes[dataStart + 2] == 0x69 && // 'i'
-          bytes[dataStart + 3] == 0x66 && // 'f'
-          bytes[dataStart + 4] == 0x00 &&
-          bytes[dataStart + 5] == 0x00) {
-        // TIFF blob starts at dataStart + 6
-        final tiffOffset = dataStart + 6;
-        if (tiffOffset < bytes.length) {
-          final tiffData = Uint8List.sublistView(bytes, tiffOffset);
-          return _parseTiffExif(tiffData, 0);
-        }
-      }
-    }
-
-    pos = segEnd;
-  }
-  return null;
-}
-
-// ─── TIFF/Exif parsing ────────────────────────────────────────────────────────
-
-ExifSummary? _parseTiffExif(Uint8List bytes, int baseOffset) {
-  if (bytes.length < 8) return null;
-
-  final b0 = bytes[0], b1 = bytes[1];
-  final bool le;
-  if (b0 == 0x49 && b1 == 0x49) {
-    le = true;
-  } else if (b0 == 0x4D && b1 == 0x4D) {
-    le = false;
-  } else {
-    return null;
-  }
-
-  final ifd0Offset = _u32(bytes, 4, le);
-  if (ifd0Offset >= bytes.length) return null;
-
-  // Read IFD0 for camera model (0x0110) and ExifIFD pointer (0x8769)
-  String? camera;
-  int exifIfdOffset = 0;
-
-  final ifd0Tags = _readIfdTags(bytes, ifd0Offset, le);
-  for (final tag in ifd0Tags) {
-    if (tag.tag == 0x0110) {
-      // Model - ASCII string
-      camera = _readAsciiTag(bytes, tag, le);
-    } else if (tag.tag == 0x8769) {
-      // ExifIFD pointer
-      exifIfdOffset = _resolveTagValue(bytes, tag, le);
-    }
-  }
-
-  // Read ExifIFD for exposure tags
-  String? shutter;
-  String? aperture;
-  String? isoStr;
-  String? focal;
-
-  if (exifIfdOffset > 0 && exifIfdOffset < bytes.length) {
-    final exifTags = _readIfdTags(bytes, exifIfdOffset, le);
-    for (final tag in exifTags) {
-      switch (tag.tag) {
-        case 0x829A: // ExposureTime
-          final r = _readRational(bytes, tag, le);
-          if (r != null) shutter = _formatExposureTime(r.$1, r.$2);
-          break;
-        case 0x829D: // FNumber
-          final r = _readRational(bytes, tag, le);
-          if (r != null) aperture = _formatFNumber(r.$1, r.$2);
-          break;
-        case 0x8827: // ISOSpeedRatings
-          final v = _resolveTagValue(bytes, tag, le);
-          if (v > 0) isoStr = 'ISO $v';
-          break;
-        case 0x920A: // FocalLength
-          final r = _readRational(bytes, tag, le);
-          if (r != null) focal = _formatFocalLength(r.$1, r.$2);
-          break;
-      }
-    }
   }
 
   final summary = ExifSummary(
-    camera: camera?.trim().isEmpty == true ? null : camera?.trim(),
-    shutter: shutter,
-    aperture: aperture,
-    iso: isoStr,
-    focal: focal,
+    camera: first((directory) => directory.text(0x0110)),
+    shutter: first((directory) => _shutter(directory.fraction(0x829A))),
+    aperture: first((directory) => _aperture(directory.fraction(0x829D))),
+    iso: first(_iso),
+    focal: first((directory) => _focal(directory.fraction(0x920A))),
+    lens: first((directory) => _lens(directory.text(0xA434))),
+    bias: first((directory) => _bias(directory.fraction(0x9204))),
+    // When the photo was taken, or else when it was digitized. In a camera
+    // that is the same moment.
+    capturedAt: first((directory) => _date(directory.text(0x9003))) ??
+        first((directory) => _date(directory.text(0x9004))),
   );
-
   return summary.isEmpty ? null : summary;
 }
 
-// ─── IFD helpers ──────────────────────────────────────────────────────────────
+// Cameras write zero for what they do not know, such as the aperture of a
+// lens without electronics.
 
-class _IfdEntry {
-  const _IfdEntry(this.tag, this.type, this.count, this.valueOrOffset);
-  final int tag;
-  final int type;
-  final int count;
-  final int valueOrOffset; // byte offset of 4-byte value/offset field in [bytes]
+String? _shutter((int, int)? seconds) {
+  if (seconds == null || seconds.$1 <= 0) return null;
+  final (num, den) = seconds;
+  final value = num / den;
+  // Below a second people think in 1/x. That only suits fractions that come
+  // out even or nearly so: 2/3 of a second is not "1/1s" or "1/2s".
+  return value >= 1 || (value >= 0.25 && den % num != 0)
+      ? '${_decimal(value)}s'
+      : '1/${(den / num).round()}s';
 }
 
-List<_IfdEntry> _readIfdTags(Uint8List bytes, int offset, bool le) {
-  final result = <_IfdEntry>[];
-  if (offset + 2 > bytes.length) return result;
-  final count = _u16(bytes, offset, le);
-  if (count == 0 || count > 4096) return result;
-  for (int i = 0; i < count; i++) {
-    final e = offset + 2 + i * 12;
-    if (e + 12 > bytes.length) break;
-    final tag = _u16(bytes, e, le);
-    final type = _u16(bytes, e + 2, le);
-    final cnt = _u32(bytes, e + 4, le);
-    result.add(_IfdEntry(tag, type, cnt, e + 8));
+String? _aperture((int, int)? number) {
+  if (number == null || number.$1 <= 0) return null;
+  return 'f/${_decimal(number.$1 / number.$2)}';
+}
+
+String? _focal((int, int)? millimeters) {
+  if (millimeters == null || millimeters.$1 <= 0) return null;
+  return '${(millimeters.$1 / millimeters.$2).round()}mm';
+}
+
+String? _iso(TiffDirectory directory) {
+  // The original field ends at 65535, which cameras use for "too large, see
+  // the fields that were added later".
+  const fields = [0x8827, 0x8831, 0x8832, 0x8833];
+  for (final field in fields) {
+    final value = directory.integer(field) ?? 0;
+    if (value > 0 && value != 65535) return 'ISO $value';
   }
-  return result;
+  return null;
 }
 
-/// Reads the 32-bit scalar from a tag's value-or-offset field.
-int _resolveTagValue(Uint8List bytes, _IfdEntry tag, bool le) {
-  if (tag.count == 0) return 0;
-  switch (tag.type) {
-    case 1: // BYTE
-    case 6: // SBYTE
-      if (tag.valueOrOffset >= bytes.length) return 0;
-      return bytes[tag.valueOrOffset];
-    case 3: // SHORT
-    case 8: // SSHORT
-      if (tag.valueOrOffset + 2 > bytes.length) return 0;
-      return _u16(bytes, tag.valueOrOffset, le);
-    case 4: // LONG
-    case 9: // SLONG
-      if (tag.valueOrOffset + 4 > bytes.length) return 0;
-      return _u32(bytes, tag.valueOrOffset, le);
-    default:
-      if (tag.valueOrOffset + 4 > bytes.length) return 0;
-      return _u32(bytes, tag.valueOrOffset, le);
-  }
+/// Without a lens they know, some cameras write a row of dashes.
+String? _lens(String? name) =>
+    name != null && name.contains(RegExp('[A-Za-z0-9]')) ? name : null;
+
+String? _bias((int, int)? stops) {
+  if (stops == null) return null;
+  final value = _decimal((stops.$1 / stops.$2).abs());
+  if (value == '0') return null;
+  return '${stops.$1 < 0 ? '−' : '+'}$value EV';
 }
 
-/// Reads ASCII string tag. For short strings the value is inline; for longer
-/// ones it is at the offset stored in the value field.
-String? _readAsciiTag(Uint8List bytes, _IfdEntry tag, bool le) {
-  if (tag.type != 2 || tag.count == 0) return null;
-  int start;
-  if (tag.count <= 4) {
-    start = tag.valueOrOffset;
-  } else {
-    if (tag.valueOrOffset + 4 > bytes.length) return null;
-    start = _u32(bytes, tag.valueOrOffset, le);
-  }
-  final end = start + tag.count;
-  if (start < 0 || end > bytes.length) return null;
-  // ASCII is null-terminated; trim the null and any trailing spaces.
-  final chars = <int>[];
-  for (int i = start; i < end; i++) {
-    if (bytes[i] == 0) break;
-    chars.add(bytes[i]);
-  }
-  return String.fromCharCodes(chars).trim();
+DateTime? _date(String? text) {
+  final match = RegExp(r'^(\d{4})\D(\d\d)\D(\d\d)\D(\d\d)\D(\d\d)\D(\d\d)')
+      .firstMatch(text ?? '');
+  if (match == null) return null;
+  int part(int group) => int.parse(match[group]!);
+  final date =
+      DateTime(part(1), part(2), part(3), part(4), part(5), part(6));
+  // A clock that was never set gives month and day zero, which DateTime would
+  // turn into the end of November.
+  return date.month == part(2) && date.day == part(3) ? date : null;
 }
 
-/// Reads a RATIONAL (type 5) or SRATIONAL (type 10) tag.
-/// Returns (numerator, denominator) or null.
-(int, int)? _readRational(Uint8List bytes, _IfdEntry tag, bool le) {
-  // type 5 = RATIONAL (unsigned), type 10 = SRATIONAL (signed)
-  if (tag.type != 5 && tag.type != 10) return null;
-  if (tag.count == 0) return null;
-
-  // RATIONAL is 8 bytes; never fits inline — value field holds an offset.
-  if (tag.valueOrOffset + 4 > bytes.length) return null;
-  final offset = _u32(bytes, tag.valueOrOffset, le);
-  if (offset + 8 > bytes.length) return null;
-
-  final num = _u32(bytes, offset, le);
-  final den = _u32(bytes, offset + 4, le);
-  return (num, den);
-}
-
-// ─── Formatting helpers ───────────────────────────────────────────────────────
-
-String _formatExposureTime(int num, int den) {
-  if (den == 0) return '';
-  if (num == 0) return '';
-  if (num >= den) {
-    // >= 1 second
-    final secs = num / den;
-    if (secs == secs.truncateToDouble()) {
-      return '${secs.toInt()}s';
-    }
-    return '${secs.toStringAsFixed(1)}s';
-  }
-  // < 1 second: prefer the photographic 1/x form; fall back to decimal
-  // seconds for odd fractions (2/3s as "1/1s" would be wrong).
-  final g = _gcd(num, den);
-  final n = num ~/ g;
-  final d = den ~/ g;
-  if (n == 1) return '1/${d}s';
-  final secs = num / den;
-  if (secs >= 0.25) return '${secs.toStringAsFixed(1)}s';
-  return '1/${(den / num).round()}s';
-}
-
-String _formatFNumber(int num, int den) {
-  if (den == 0) return '';
-  final f = num / den;
-  if (f == f.truncateToDouble()) {
-    return 'f/${f.toInt()}';
-  }
-  return 'f/${f.toStringAsFixed(1)}';
-}
-
-String _formatFocalLength(int num, int den) {
-  if (den == 0) return '';
-  final f = num / den;
-  if (f == f.truncateToDouble()) {
-    return '${f.toInt()}mm';
-  }
-  return '${f.toStringAsFixed(0)}mm';
-}
-
-int _gcd(int a, int b) {
-  while (b != 0) {
-    final t = b;
-    b = a % b;
-    a = t;
-  }
-  return a;
-}
-
-// ─── Low-level byte readers ───────────────────────────────────────────────────
-
-int _u16be(Uint8List b, int off) {
-  if (off + 2 > b.length) return 0;
-  return (b[off] << 8) | b[off + 1];
-}
-
-int _u16(Uint8List b, int off, bool le) {
-  if (off + 2 > b.length) return 0;
-  return le
-      ? b[off] | (b[off + 1] << 8)
-      : (b[off] << 8) | b[off + 1];
-}
-
-int _u32(Uint8List b, int off, bool le) {
-  if (off + 4 > b.length) return 0;
-  return le
-      ? b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)
-      : (b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3];
+/// [value] with one decimal, or none when that would be a zero.
+String _decimal(double value) {
+  final text = value.toStringAsFixed(1);
+  return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
 }

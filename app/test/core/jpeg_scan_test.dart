@@ -1,127 +1,152 @@
 import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_sorter/core/raw_preview/byte_source.dart';
 import 'package:photo_sorter/core/raw_preview/jpeg_scan.dart';
 
-// Helper: build a minimal STRUCTURALLY VALID fake JPEG of given size:
-// SOI + APP0 segment + SOS header + zero entropy data + EOI. The scanner
-// walks marker structure, so candidates must be real JPEG skeletons.
-Uint8List fakeJpeg({int size = 100}) {
-  assert(size >= 16);
-  final buf = Uint8List(size);
-  buf.setRange(0, 2, [0xFF, 0xD8]); // SOI
-  buf.setRange(2, 8, [0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46]); // APP0, len 4
-  buf.setRange(8, 12, [0xFF, 0xDA, 0x00, 0x02]); // SOS, len 2
-  // bytes 12 .. size-2 are zero entropy data (no FF bytes)
-  buf[size - 2] = 0xFF;
-  buf[size - 1] = 0xD9; // EOI
-  return buf;
-}
-
-// Helper: concatenate two Uint8Lists
-Uint8List concat(Uint8List a, Uint8List b) {
-  final result = Uint8List(a.length + b.length);
-  result.setRange(0, a.length, a);
-  result.setRange(a.length, result.length, b);
-  return result;
-}
+import 'raw_files.dart';
 
 void main() {
-  group('findLargestEmbeddedJpeg', () {
-    test('returns null for empty buffer', () {
-      expect(findLargestEmbeddedJpeg(Uint8List(0)), isNull);
+  group('findJpegs', () {
+    /// The JPEGs found in [parts] put together.
+    List<Uint8List> find(List<List<int>> parts) {
+      final bytes = joined(parts);
+      return [
+        for (final (:offset, :length) in findJpegs(MemorySource(bytes)))
+          Uint8List.sublistView(bytes, offset, offset + length),
+      ];
+    }
+
+    test('returns nothing for empty buffer', () {
+      expect(find([]), isEmpty);
     });
 
-    test('returns null for buffer too small', () {
-      expect(findLargestEmbeddedJpeg(Uint8List(3)), isNull);
+    test('returns nothing for buffer too small', () {
+      expect(find([Uint8List(3)]), isEmpty);
     });
 
-    test('returns null when no JPEG markers present', () {
-      final buf = Uint8List.fromList([0x00, 0x01, 0x02, 0x03, 0x04, 0x05]);
-      expect(findLargestEmbeddedJpeg(buf), isNull);
+    test('returns nothing when no JPEG markers present', () {
+      expect(find([[0, 1, 2, 3, 4, 5]]), isEmpty);
     });
 
-    test('returns null for SOI without EOI', () {
-      // Buffer with SOI but no EOI
-      final buf = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]);
-      final result = findLargestEmbeddedJpeg(buf);
-      // Should return null since there's no valid EOI
-      expect(result, isNull);
+    test('returns nothing for SOI without EOI', () {
+      expect(find([[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]]), isEmpty);
+      final whole = jpeg(medium);
+      expect(find([Uint8List.sublistView(whole, 0, whole.length - 2)]), isEmpty);
     });
 
     test('finds a single JPEG exactly', () {
-      final jpeg = fakeJpeg(size: 10000);
-      final result = findLargestEmbeddedJpeg(jpeg);
-      expect(result, isNotNull);
-      expect(result![0], 0xFF);
-      expect(result[1], 0xD8);
+      final one = jpeg(medium);
+      expect(find([one]), [one]);
     });
 
     test('finds JPEG embedded at offset with garbage around it', () {
-      final garbage = Uint8List.fromList([0x00, 0x01, 0x02, 0x03, 0x04]);
-      final jpeg = fakeJpeg(size: 10000);
-      final trailingGarbage = Uint8List.fromList([0xAB, 0xCD]);
-      final buf = concat(concat(garbage, jpeg), trailingGarbage);
-
-      final result = findLargestEmbeddedJpeg(buf);
-      expect(result, isNotNull);
-      expect(result![0], 0xFF);
-      expect(result[1], 0xD8);
+      final one = jpeg(medium);
+      expect(find([[0, 1, 2, 3, 4], one, [0xAB, 0xCD]]), [one]);
     });
 
-    test('two JPEGs — picks the larger one', () {
-      final small = fakeJpeg(size: 1000);
-      final large = fakeJpeg(size: 50000);
-      final buf = concat(small, large);
-
-      final result = findLargestEmbeddedJpeg(buf, minSize: 100);
-      expect(result, isNotNull);
-      // Should prefer the larger JPEG
-      expect(result!.length, greaterThanOrEqualTo(large.length));
+    test('finds all of them, whatever their size or kind', () {
+      final (first, second, third) =
+          (jpeg(thumb), losslessJpeg(50000), jpeg(full));
+      expect(find([first, filler(10), second, third]), [first, second, third]);
     });
 
-    test('respects minSize: returns best even if below threshold when nothing qualifies', () {
-      final small = fakeJpeg(size: 500);
-      // minSize is 8192, so this should still return the only option
-      final result = findLargestEmbeddedJpeg(small, minSize: 8192);
-      // Falls back to largest overall even if below minSize
-      expect(result, isNotNull);
-      expect(result![0], 0xFF);
-      expect(result[1], 0xD8);
+    test('leaves out the thumbnail inside another one', () {
+      final outer = jpeg(full, exif: joined([exifBlock(), jpeg(thumb)]));
+      expect(find([filler(10), outer, filler(10)]), [outer]);
     });
 
-    test('prefers JPEG >= minSize over smaller one', () {
-      final small = fakeJpeg(size: 100);
-      final big = fakeJpeg(size: 20000);
-      final buf = concat(small, big);
-
-      final result = findLargestEmbeddedJpeg(buf, minSize: 8192);
-      expect(result!.length, greaterThanOrEqualTo(8192));
+    test('goes on after a start that leads nowhere', () {
+      final one = jpeg(medium);
+      for (final start in [
+        [0xFF, 0xD8],
+        [0xFF, 0xD8, 0xFF, 0xD8],
+        [0xFF, 0xD8, 0xFF, 0x00],
+        [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01],
+        [0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF],
+        [0xFF, 0xFF, 0xFF],
+      ]) {
+        expect(find([start, one]), [one], reason: '$start');
+      }
     });
 
-    test('result starts with FFD8 (valid JPEG header)', () {
-      final jpeg = fakeJpeg(size: 10000);
-      final result = findLargestEmbeddedJpeg(jpeg);
-      expect(result, isNotNull);
-      expect(result![0], 0xFF);
-      expect(result[1], 0xD8);
-    });
-
-    test('result ends with FFD9 (valid JPEG trailer)', () {
-      final jpeg = fakeJpeg(size: 10000);
-      final result = findLargestEmbeddedJpeg(jpeg);
-      expect(result, isNotNull);
-      expect(result![result.length - 2], 0xFF);
-      expect(result[result.length - 1], 0xD9);
-    });
-
-    test('truncated SOI without EOI returns null', () {
-      // Just the SOI marker, no EOI anywhere
-      final buf = Uint8List.fromList([
-        0xFF, 0xD8, 0xFF, 0xE0, // SOI + APP0 start
-        0x00, 0x10, // APP0 length
+    test('follows restart markers, padding and several scans', () {
+      final scan = [0xFF, 0xDA, 0x00, 0x03, 0x01];
+      final progressive = joined([
+        [0xFF, 0xD8],
+        [0xFF, 0xFF, 0xFF, 0xC2, 0x00, 0x05, 8, 0, 9],
+        [...scan, 1, 2, 0xFF, 0xD0, 3, 0xFF, 0xD7, 4, 0xFF, 0x00, 5],
+        [0xFF, 0xC4, 0x00, 0x04, 0xFF, 0xD9],
+        [...scan, 1, 2, 3, 0xFF, 0xFF, 0xD1, 4, 0xFF, 0xFF],
+        [0xFF, 0xD9],
       ]);
-      final result = findLargestEmbeddedJpeg(buf);
-      expect(result, isNull);
+      expect(find([progressive, filler(10)]), [progressive]);
+    });
+
+    test('finds a JPEG that lies across the pieces it reads', () {
+      final one = jpeg(medium);
+      for (var gap = 262144 - one.length - 2; gap <= 262146; gap += 13) {
+        final bytes = joined([filler(gap), one, filler(9)]);
+        expect(
+          findJpegs(FileSource(CountingFile(bytes))),
+          [(offset: gap, length: one.length)],
+        );
+      }
+    });
+  });
+
+  group('JpegHeader', () {
+    JpegHeader? read(Uint8List bytes) =>
+        JpegHeader.read(MemorySource(bytes), (offset: 0, length: bytes.length));
+
+    test('reads the size', () {
+      for (final kind in [0xC0, 0xC1, 0xC2]) {
+        final header = read(jpeg(full, kind: kind))!;
+        expect((header.width, header.height), full);
+        expect(header.exif, isNull);
+      }
+      final wide = read(jpeg((65535, 1)))!;
+      expect((wide.width, wide.height), (65535, 1));
+    });
+
+    test('knows the kinds that cannot be shown', () {
+      for (var kind = 0xC3; kind <= 0xCF; kind++) {
+        expect(read(jpeg(full, kind: kind)), isNull, reason: 'kind $kind');
+      }
+      expect(read(jpeg(full, bits: 12)), isNull);
+      expect(read(jpeg((0, 100))), isNull);
+      expect(read(jpeg((100, 0))), isNull);
+    });
+
+    test('reads how the picture is turned', () {
+      for (final endian in [Endian.little, Endian.big]) {
+        final exif = exifBlock(orientation: 6, endian: endian);
+        expect(read(jpeg(full, exif: exif))!.exif!.orientation, 6);
+      }
+      expect(read(jpeg(full, exif: exifBlock()))!.exif!.orientation, isNull);
+      final wrong = exifBlock(orientation: 9);
+      expect(read(jpeg(full, exif: wrong))!.exif!.orientation, isNull);
+    });
+
+    test('is null when it does not fit where the JPEG should be', () {
+      final source = MemorySource(jpeg(full));
+      expect(JpegHeader.read(source, (offset: 0, length: 80)), isNotNull);
+      expect(JpegHeader.read(source, (offset: 0, length: 79)), isNull);
+      expect(JpegHeader.read(source, (offset: 0, length: 0)), isNull);
+      expect(JpegHeader.read(source, (offset: 5, length: 400)), isNull);
+    });
+  });
+
+  group('withOrientation', () {
+    test('adds a note and leaves the picture as it is', () {
+      final plain = jpeg(full);
+      for (var orientation = 1; orientation <= 8; orientation++) {
+        final turned = withOrientation(plain, orientation);
+        expect(describe(turned), '6000x4000 turned $orientation');
+        expect(turned.sublist(0, 2), plain.sublist(0, 2));
+        expect(turned.sublist(turned.length - plain.length + 2),
+            plain.sublist(2));
+      }
     });
   });
 }
