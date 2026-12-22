@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import 'rename_if_free.dart';
+
 /// Copies [source] to [target], a name nothing in that folder has.
 ///
 /// The copy gets its name only once all of it is on the disk, so whatever
@@ -97,11 +99,14 @@ Future<void> moveFile(File source, String target) async {
 
 /// Gives [file] the name [target], unless that is taken.
 ///
-/// A rename replaces whatever has the name. That it was free when somebody
-/// last looked is not enough: in a big folder this can be minutes ago, and
-/// another program may have put a photo there since.
+/// That it was free when somebody last looked is not enough: in a big folder
+/// this can be minutes ago, and another program may have put a photo there
+/// since.
 Future<void> _rename(File file, String target) async {
+  if (await renameIfFree(file.path, target)) return;
   if (await isTaken(target)) throw FileSystemException(nameTaken, target);
+  // Works on the drives that cannot do both in one step, and otherwise says
+  // what is wrong.
   await file.rename(target);
 }
 
@@ -126,12 +131,22 @@ const nameTaken = 'Another file has taken its name';
 const folderGone = 'The folder it belongs in is no longer there';
 
 Future<void> _moveToOtherDrive(File source, String target) async {
+  final before = await source.stat();
   final copy = await UnnamedCopy.of(source, target, checkEveryByte: true);
   await copy.flush();
   await copy.giveName();
   // The copy is on the disk, but its name may not be. Losing power after the
   // original is deleted must not leave a photo that nobody can find.
   await flushToDisk(target, copy.size);
+  // All this takes a while, in which another program may have saved something
+  // into the photo that the copy does not have.
+  final now = await source.stat();
+  if (now.size != before.size || now.modified != before.modified) {
+    throw FileSystemException(
+      'It was copied, but the original has changed since',
+      source.path,
+    );
+  }
   try {
     await source.delete();
   } on FileSystemException catch (e) {

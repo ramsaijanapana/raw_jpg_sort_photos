@@ -282,6 +282,8 @@ class _File implements File {
   Directory get parent => _Directory(_file.parent, _power);
 
   @override
+  Future<FileStat> stat() => _read(_file.stat);
+  @override
   Future<bool> exists() => _read(_file.exists);
   @override
   Future<int> length() => _read(_file.length);

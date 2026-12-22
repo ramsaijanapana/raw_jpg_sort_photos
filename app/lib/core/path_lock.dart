@@ -6,9 +6,11 @@ import 'package:path/path.dart' as p;
 /// Keeps everything else that would write to the same places waiting, in this
 /// window of the app and in all others on this computer.
 ///
-/// Every name is looked at right before a photo gets it. Still, a moment lies
-/// in between, and two windows that bring in photos of the same names side by
-/// side find it sooner or later: one photo would replace the other.
+/// Two windows that bring in photos of the same names side by side would give
+/// one of them the number that the other has just chosen. And not every drive
+/// can rename a file only if the name is free (see `renameIfFree`). On those, a
+/// moment lies between looking and renaming, which two windows find sooner or
+/// later: one photo would replace the other.
 class PathLock {
   PathLock._(this._places);
 

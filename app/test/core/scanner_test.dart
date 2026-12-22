@@ -281,6 +281,19 @@ void main() {
         expect(await scan(), ['A.JPG: - A.JPG', 'a: a.arw a.JPG']);
       });
 
+      test('of two that differ in the case of .JPG, it is always the same one',
+          () async {
+        if (ignoresCase(tmp)) return markTestSkipped('This drive ignores case');
+        putAll(['A.arw', 'A.jpg', 'A.JPG', 'B.arw', 'B.JPG', 'B.jpg']);
+
+        expect(await scan(), [
+          'A: A.arw A.JPG',
+          'A.jpg: - A.jpg',
+          'B: B.arw B.JPG',
+          'B.jpg: - B.jpg',
+        ]);
+      });
+
       test('photos in the wrong subfolder are found, too', () async {
         putAll(['RAW/A.ARW', 'RAW/A.JPG', 'JPG/B.ARW']);
 

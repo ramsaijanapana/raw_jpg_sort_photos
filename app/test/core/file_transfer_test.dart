@@ -39,6 +39,8 @@ class _DeletedUnheard implements File {
   @override
   String get path => _file.path;
   @override
+  Future<FileStat> stat() => _file.stat();
+  @override
   Future<bool> exists() => _file.exists();
   @override
   Future<int> length() => _file.length();
@@ -78,6 +80,8 @@ class _RecordedFile implements File {
   @override
   String get path => _file.path;
   @override
+  Future<FileStat> stat() => _file.stat();
+  @override
   Future<int> length() => _file.length();
   @override
   Future<DateTime> lastModified() => _file.lastModified();
@@ -106,6 +110,24 @@ class _RecordedFile implements File {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Another program that saves something into [photo] as soon as its copy is at
+/// [target].
+base class _LateEdit extends IOOverrides {
+  _LateEdit(this.photo, this.target);
+
+  final String photo;
+  final String target;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (path == target && file.existsSync()) {
+      super.createFile(photo).writeAsStringSync('new');
+    }
+    return file;
+  }
 }
 
 /// A drive that answers every flush with an error.
@@ -364,6 +386,28 @@ void main() {
         ['name', 'copy', 'flush', 'name', 'flush', 'delete'],
         reason: 'the first is the attempt to rename across drives',
       );
+    });
+
+    test('keeps an original that somebody has changed in the meantime',
+        () async {
+      final other = folderOnOtherDrive();
+      if (other == null) return markTestSkipped('Needs a second drive');
+      final photo = put(from, 'IMG_1.ARW', 'raw')
+        ..setLastModifiedSync(DateTime(2019, 5, 4, 12));
+      final target = p.join(other.path, 'IMG_1.ARW');
+
+      await expectLater(
+        IOOverrides.runWithIOOverrides(
+          () => moveFile(File(photo.path), target),
+          _LateEdit(photo.path, target),
+        ),
+        throwsA(
+          isA<FileSystemException>()
+              .having((e) => e.message, 'message', contains('has changed')),
+        ),
+      );
+      expect(treeOf(from), {'IMG_1.ARW': 'new'});
+      expect(treeOf(other), {'IMG_1.ARW': 'raw'});
     });
 
     test('keeps the original when it cannot be removed after copying',
