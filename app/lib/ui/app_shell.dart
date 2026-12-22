@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/folder_access_service.dart';
 import '../state/cull_controller.dart';
 import '../state/shell_controller.dart';
 import '../state/sort_controller.dart';
@@ -40,9 +41,12 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   /// People leave the window to copy photos into a folder, to make room on a
   /// drive or to connect it again.
-  void _onReturn() {
+  Future<void> _onReturn() async {
     _updatePlan();
     unawaited(ref.read(cullControllerProvider.notifier).finishSaving());
+    await ref.read(folderAccessProvider).restoreClosed();
+    // Review offers those of the recent folders that are there.
+    if (mounted) setState(() {});
   }
 
   void _updatePlan() {

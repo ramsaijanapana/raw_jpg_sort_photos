@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/services/prefs_service.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/state/export_controller.dart';
 import 'package:photo_sorter/state/shell_controller.dart';
@@ -248,6 +249,23 @@ void main() {
       expect(isInDanger(), isTrue);
       leaveAndReturn(tester);
       await waitFor(tester, () => !isInDanger());
+    });
+
+    testWidgets('finds the folders of a drive that was connected meanwhile',
+        (tester) async {
+      final drive = Directory.systemTemp.createTempSync('drive_');
+      addTearDown(() => drive.deleteSync(recursive: true));
+      final shoot = Directory(p.join(drive.path, 'Iceland'));
+      final container = await pumpApp(tester);
+      await container.read(prefsServiceProvider).setLastCullDir(shoot.path);
+      container.read(shellTabProvider.notifier).show(ShellTab.review);
+      await tester.pump();
+      expect(find.text('Resume Iceland'), findsNothing);
+
+      shoot.createSync();
+      leaveAndReturn(tester);
+      await tester.pump();
+      expect(find.text('Resume Iceland'), findsOneWidget);
     });
   });
 

@@ -119,10 +119,14 @@ void main() {
       expect(prefs.lastCullDirIfExists, isNull);
       expect(prefs.bookmarkFor(nas), 'N');
 
-      // Its drive is back.
+      // Its drive is back. The others are open already.
+      asked.clear();
       native((_, _) => {'path': nas});
-      await access.restore(nas);
+      await access.restoreClosed();
+      expect(asked, ['startAccess N']);
       expect(prefs.recentCullDirs, [nas, disk]);
+      await access.restoreClosed();
+      expect(asked, hasLength(1));
     });
 
     test('a closed folder is offered again once it was picked', () async {

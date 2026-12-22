@@ -76,11 +76,15 @@ class _ReviewMessagesState extends ConsumerState<ReviewMessages> {
     );
     final messages = [
       if (saveFailed)
-        const MessageBanner(
+        MessageBanner(
           tone: MessageTone.problem,
           message: 'Your decisions can’t be saved in this folder. It may be '
               'locked, full or disconnected. Export the kept photos before you '
               'leave it.',
+          action: TextButton(
+            onPressed: controller.finishSaving,
+            child: const Text('Try again'),
+          ),
         ),
       if (error != null)
         MessageBanner(

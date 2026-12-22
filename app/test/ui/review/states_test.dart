@@ -190,17 +190,28 @@ void main() {
 
   group('decisions that can’t be saved', () {
     final warning = find.textContaining('Your decisions can’t be saved');
+    final question = find.text('Give up your latest decisions?');
+    bool isAsked() => question.evaluate().isNotEmpty;
 
     /// Keeps a photo of a drive that was pulled out.
     Future<ReviewTester> decideWithoutSaving(WidgetTester tester) async {
       final folder = makeShoot(3);
       final review = await ReviewTester.pump(tester, folder: folder);
       expect(warning, findsNothing);
-      folder.deleteSync(recursive: true);
+      final pulledOut = folder.renameSync('${folder.path}_away');
+      addTearDown(() {
+        if (pulledOut.existsSync()) pulledOut.deleteSync(recursive: true);
+      });
       await review.press(LogicalKeyboardKey.keyK);
       await review.catchUp(() => review.state.saveFailed);
       return review;
     }
+
+    void plugIn(Directory folder) =>
+        Directory('${folder.path}_away').renameSync(folder.path);
+
+    String savedIn(Directory folder) =>
+        File(p.join(folder.path, 'cull_session.json')).readAsStringSync();
 
     testWidgets('are said to be in danger for as long as they are',
         (tester) async {
@@ -213,6 +224,33 @@ void main() {
       expect(warning, findsNothing);
     });
 
+    testWidgets('can be saved when the drive is back', (tester) async {
+      final review = await decideWithoutSaving(tester);
+      await tester.tap(find.text('Try again'));
+      await review.catchUp();
+      expect(warning, findsOneWidget);
+
+      plugIn(review.state.dir!);
+      await tester.tap(find.text('Try again'));
+      await review.catchUp(() => !review.state.saveFailed);
+      expect(warning, findsNothing);
+      expect(savedIn(review.state.dir!), '{"${nameOf(1)}":"keep"}');
+    });
+
+    testWidgets('are saved without a question if the drive is back',
+        (tester) async {
+      final review = await decideWithoutSaving(tester);
+      final folder = review.state.dir!;
+      final next = makeShoot(1);
+      review.filePick.path = next.path;
+      plugIn(folder);
+      await chooseFromMenu(review, 'Open another folder');
+      await review.opened(next);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(review.state.dir!.path, next.path);
+      expect(savedIn(folder), '{"${nameOf(1)}":"keep"}');
+    });
+
     testWidgets('are not given up without asking', (tester) async {
       final review = await decideWithoutSaving(tester);
       final folder = review.state.dir!.path;
@@ -221,7 +259,8 @@ void main() {
 
       for (final way in ['Open another folder', 'Read the folder again']) {
         await chooseFromMenu(review, way);
-        expect(find.text('Give up your latest decisions?'), findsOneWidget);
+        await review.catchUp(isAsked);
+        expect(question, findsOneWidget);
         await review.press(LogicalKeyboardKey.enter);
         await review.catchUp();
         expect(find.byType(AlertDialog), findsNothing);
@@ -231,6 +270,7 @@ void main() {
       }
 
       await chooseFromMenu(review, 'Open another folder');
+      await review.catchUp(isAsked);
       await tester.tap(find.text('Give them up'));
       await review.settle();
       await review.opened(next);

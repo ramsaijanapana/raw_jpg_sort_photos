@@ -2,13 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as p;
 
 import '../../core/models.dart';
 import '../../services/file_pick_service.dart';
 import '../../services/folder_access_service.dart';
 import '../../state/cull_controller.dart';
 import '../theme.dart';
+import '../unsaved_decisions.dart';
 import '../widgets/folder_drop_target.dart';
 import 'contact_sheet.dart';
 import 'details_bar.dart';
@@ -93,33 +93,11 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     await ref.read(cullControllerProvider.notifier).reload();
   }
 
-  /// Asks before giving up decisions that exist nowhere but on this screen.
-  Future<bool> _mayLeave() async {
-    final state = ref.read(cullControllerProvider);
-    if (!state.saveFailed) return true;
-    final leave = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Give up your latest decisions?'),
-        content: Text(
-          'They could not be saved in ${p.basename(state.dir!.path)} and will '
-          'be lost.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Give them up'),
-          ),
-          FilledButton(
-            autofocus: true,
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Stay here'),
-          ),
-        ],
-      ),
-    );
-    return mounted && (leave ?? false);
-  }
+  /// Asks before giving up decisions that could not be saved. Those that still
+  /// are being saved keep nobody here.
+  Future<bool> _mayLeave() async =>
+      !ref.read(cullControllerProvider).saveFailed ||
+      await mayGiveUpDecisions(context, ref) && mounted;
 
   void _export() => showExportDialog(context, ref);
 

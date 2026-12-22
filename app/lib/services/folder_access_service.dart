@@ -82,9 +82,14 @@ class FolderAccessService {
   /// first screen reads them, so that it only offers folders it can open.
   Future<void> restoreAll() async {
     if (!_isMacOS && !_isIOS) return;
-    final folders = _prefs.savedFolders;
-    _prefs.closedFolders.addAll(folders);
-    for (final path in folders) {
+    _prefs.closedFolders.addAll(_prefs.savedFolders);
+    await restoreClosed();
+  }
+
+  /// Tries again for the folders in the settings that the app was not let into
+  /// so far. Their drive may have been connected since.
+  Future<void> restoreClosed() async {
+    for (final path in _prefs.closedFolders.toList()) {
       await restore(path);
     }
   }
