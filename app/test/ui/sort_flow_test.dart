@@ -9,6 +9,7 @@ import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
+import 'package:photo_sorter/ui/theme.dart';
 
 import 'sort_support.dart';
 
@@ -48,6 +49,8 @@ void main() {
       }
     });
     await tester.pumpAndSettle();
+    // Nobody presses the next button any sooner, not on purpose.
+    await tester.pump(doubleClickTime);
   }
 
   bool isCounted(SortUiState state) => state.plan != null && !state.planning;

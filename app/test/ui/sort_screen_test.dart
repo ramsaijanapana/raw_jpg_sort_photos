@@ -13,6 +13,8 @@ import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
 import 'package:photo_sorter/ui/sort/folder_drawing.dart';
 import 'package:photo_sorter/ui/sort/sort_outcome.dart';
+import 'package:photo_sorter/ui/sort/sort_screen.dart';
+import 'package:photo_sorter/ui/theme.dart';
 
 import 'sort_support.dart';
 
@@ -655,6 +657,58 @@ void main() {
     expect(find.text(lostDecisions.reason), findsOneWidget);
   });
 
+  for (final (name, size) in [
+    ('a phone', _phone),
+    ('the smallest window', const Size(720, 600)),
+    ('a laptop', const Size(1100, 760)),
+  ]) {
+    testWidgets('a second click counts for nothing that has just appeared, on '
+        '$name', (tester) async {
+      final container =
+          await pumpApp(tester, size: size, sort: situations['ready to move']);
+      final sort = fakeSortOf(container);
+      // What can be pressed on the Sort screen.
+      final controls = find.descendant(
+        of: find.byType(SortScreen),
+        matching: find.byWidgetPredicate(
+          (widget) => switch (widget) {
+            ButtonStyleButton(:final enabled) => enabled,
+            ListTile(:final onTap) => onTap != null,
+            _ => false,
+          },
+        ),
+      );
+
+      for (final (next, label, meaning) in [
+        ('sorting', 'Stop', 'cancel'),
+        ('stopped', 'Move the other 63 files', 'start'),
+        ('carrying on', 'Stop', 'cancel'),
+        ('moved', 'Undo', 'undo'),
+        ('taking it back', null, null),
+        ('taken back', 'Move 86 files', 'start'),
+      ]) {
+        sort.show(situations[next]!);
+        await tester.pump();
+        for (var i = 0; i < 4; i++) {
+          for (final control in controls.hitTestable().evaluate().toList()) {
+            await tester.tap(find.byElementPredicate((e) => e == control));
+          }
+          await tester.pump(const Duration(milliseconds: 120));
+        }
+        expect(sort.asked, isEmpty, reason: next);
+        expect(container.read(shellTabProvider), ShellTab.sort, reason: next);
+
+        await tester.pump(const Duration(milliseconds: 20));
+        if (label == null) continue;
+        await tester.tap(find.text(label));
+        expect(sort.asked, [meaning]);
+        sort.asked.clear();
+        // As long as it takes to find the next one.
+        await tester.pump(const Duration(seconds: 1));
+      }
+    });
+  }
+
   group('By keyboard', () {
     Future<void> press(
       WidgetTester tester,
@@ -678,6 +732,7 @@ void main() {
 
       sort.show(situations['ready to move']!);
       await tester.pumpAndSettle();
+      await tester.pump(doubleClickTime);
       await press(tester, LogicalKeyboardKey.enter);
       expect(container.read(shellTabProvider), ShellTab.sort);
       expect(sort.asked, ['pickInput']);
@@ -690,6 +745,7 @@ void main() {
 
       sort.show(situations['sorting']!);
       await tester.pumpAndSettle();
+      await tester.pump(doubleClickTime);
       await press(tester, LogicalKeyboardKey.enter);
       expect(sort.asked, ['pickInput', 'start']);
       await press(tester, LogicalKeyboardKey.tab);

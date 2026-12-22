@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/sort_controller.dart';
 import '../theme.dart';
 import '../widgets/folder_drop_target.dart';
+import '../widgets/press_guard.dart';
 import 'sort_actions.dart';
 import 'sort_choices.dart';
 import 'sort_invitation.dart';
@@ -78,7 +79,15 @@ class _SortScreenState extends ConsumerState<SortScreen> {
       message: 'Drop to sort this folder',
       enabled: widget.active && !state.busy,
       onFolder: controller.dropInput,
-      child: child,
+      child: PressGuard(
+        purpose: (
+          state.phase,
+          state.inputPath,
+          state.outputPath,
+          state.result,
+        ),
+        child: child,
+      ),
     );
   }
 }
