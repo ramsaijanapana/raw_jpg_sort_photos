@@ -218,4 +218,28 @@ void main() {
       }
     });
   });
+
+  group('withEnd', () {
+    final whole = jpeg(full);
+
+    test('returns the very same bytes when nothing is missing', () {
+      for (final behind in [0x00, 0xFF]) {
+        for (final length in [0, 1, 2, 5000]) {
+          final bytes = joined([whole, List.filled(length, behind)]);
+          expect(withEnd(bytes), same(bytes), reason: '$length of $behind');
+        }
+      }
+    });
+
+    test('adds the marker that is missing and changes nothing else', () {
+      // The last one of these ends with half of the marker.
+      for (final lost in [2, 100, 1]) {
+        final cut = Uint8List.sublistView(whole, 0, whole.length - lost);
+        for (final filled in [cut, joined([cut, Uint8List(100000)])]) {
+          expect(withEnd(filled), joined([filled, const [0xFF, 0xD9]]));
+        }
+      }
+      expect(withEnd(Uint8List(0)), [0xFF, 0xD9]);
+    });
+  });
 }

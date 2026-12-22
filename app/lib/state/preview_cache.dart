@@ -176,7 +176,7 @@ class PreviewRepository {
     );
     if (header != null) {
       return PreviewData(
-        bytes: bytes,
+        bytes: withEnd(bytes),
         width: header.displayWidth,
         height: header.displayHeight,
       );
@@ -313,7 +313,13 @@ class PhotoThumbnail extends ImageProvider<PhotoThumbnail> {
       }
     }
     if (jpg == null) throw StateError('No thumbnail in $raw');
-    return _decode(await ui.ImmutableBuffer.fromFilePath(jpg), decode);
+    try {
+      return await _decode(await ui.ImmutableBuffer.fromFilePath(jpg), decode);
+    } catch (_) {
+      // Its end may be missing, which is no reason to show nothing.
+      final bytes = withEnd(await PreviewRepository._all(File(jpg)));
+      return _decode(await ui.ImmutableBuffer.fromUint8List(bytes), decode);
+    }
   }
 
   Future<ui.Image> _decode(

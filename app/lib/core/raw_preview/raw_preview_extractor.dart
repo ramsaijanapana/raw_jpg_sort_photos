@@ -138,7 +138,7 @@ List<_Jpeg> _displayable(ByteSource source, Iterable<ByteRange> ranges) => [
 /// Reads [jpeg], adding the [orientation] of the photo unless it has one.
 Uint8List? _read(ByteSource source, _Jpeg? jpeg, int? orientation) {
   if (jpeg == null) return null;
-  final bytes = source.read(jpeg.range.offset, jpeg.range.length)!;
+  final bytes = withEnd(source.read(jpeg.range.offset, jpeg.range.length)!);
   final header = jpeg.header;
   if (orientation == null || header.orientation != null) return bytes;
   // From 5 on it means a quarter turn. A preview that is taller than wide has

@@ -126,6 +126,27 @@ void main() {
       expect((await repository.load(write('a.jpg', photo)))!.bytes, photo);
     });
 
+    test('has something to show of a JPG that was not copied to its end',
+        () async {
+      final photo = grayJpeg(512, 384, (_, _) => 200);
+      for (final (what, kept) in [
+        ('all but its end', photo.length - 2),
+        ('half of it', photo.length ~/ 2),
+      ]) {
+        final cut = Uint8List.sublistView(photo, 0, kept);
+        final space = Uint8List(photo.length - kept);
+        for (final bytes in [cut, joined([cut, space])]) {
+          final data = await repository.load(write('$what.jpg', bytes));
+          expect(sizeOf(data), (512, 384), reason: what);
+          final codec = await ui.instantiateImageCodec(data!.bytes);
+          final image = (await codec.getNextFrame()).image;
+          final pixels = (await image.toByteData())!;
+          expect(pixels.getUint8(0), closeTo(200, 2), reason: what);
+          repository.clear();
+        }
+      }
+    });
+
     test('knows other pictures by their content', () async {
       final data = await repository.load(write('a.jpg', bitmap()));
       expect(sizeOf(data), (3, 2));

@@ -173,6 +173,18 @@ void main() {
     });
   });
 
+  test('gets the end that the length in the file leaves out', () async {
+    final whole = jpeg(full);
+    final file = tiff(Ifd({
+      0x0112: short(6),
+      0x0201: Blob(whole),
+      0x0202: long(whole.length - 2),
+    }));
+    final found = withOrientation(whole, 6);
+    expect(await extractPreview(write(file)), found);
+    expect(await extractThumbnail(write(file)), found);
+  });
+
   group('thumbnail', () {
     test('may be as small as asked for', () async {
       final file = write(dng());

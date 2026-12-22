@@ -166,6 +166,24 @@ Uint8List withOrientation(Uint8List jpeg, int orientation) {
     ..setRange(2 + note.length, jpeg.length + note.length, jpeg, 2);
 }
 
+/// [jpeg] with an end marker, without which the decoder shows nothing at all of
+/// it. A photo that was only copied in part has none, and some RAW files leave
+/// it out of the length of a preview.
+///
+/// Returns [jpeg] itself when nothing is missing.
+Uint8List withEnd(Uint8List jpeg) {
+  // Cameras fill the space behind it with one of these, up to this much.
+  final least = max(2, jpeg.length - 64 * 1024);
+  var end = jpeg.length;
+  while (end > least && (jpeg[end - 1] == 0x00 || jpeg[end - 1] == 0xFF)) {
+    end--;
+  }
+  if (end >= 2 && jpeg[end - 2] == 0xFF && jpeg[end - 1] == 0xD9) return jpeg;
+  return Uint8List(jpeg.length + 2)
+    ..setRange(0, jpeg.length, jpeg)
+    ..setAll(jpeg.length, const [0xFF, 0xD9]);
+}
+
 /// Looks for complete JPEGs of any kind by going through every byte of
 /// [source]. JPEGs inside another one, such as its thumbnail, are left out.
 List<ByteRange> findJpegs(ByteSource source) {
