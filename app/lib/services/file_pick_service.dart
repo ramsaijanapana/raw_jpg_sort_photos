@@ -1,8 +1,9 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import 'folder_access_service.dart';
 
@@ -22,14 +23,23 @@ class FilePickService {
   /// or a folder that cannot be listed). Both are null when the person closes
   /// the dialog.
   Future<PickResult> pickDirectory({String? title}) async {
+    final access = this.access;
     final String? picked;
     try {
-      picked = await FilePicker.getDirectoryPath(dialogTitle: title);
-    } on PlatformException catch (e) {
+      picked = access != null && access.hasPicker
+          ? await access.pickFolder()
+          : await FilePicker.getDirectoryPath(dialogTitle: title);
+    } catch (e) {
+      debugPrint('Could not show the folder window: $e');
       return (
         path: null,
-        warning: 'The folder window could not be opened. '
-            '${e.message ?? e.code}',
+        // Linux has no such window without a desktop portal, and no restart
+        // brings one.
+        warning: !kIsWeb && Platform.isLinux
+            ? 'The folder window could not be opened. '
+                'Drag a folder onto this window instead.'
+            : 'The folder window could not be opened. '
+                'Restart the app and try again.',
       );
     }
     if (picked == null) return (path: null, warning: null);
@@ -41,22 +51,39 @@ class FilePickService {
 
   /// Checks that [picked] is a real folder this app can read.
   static Future<PickResult> checkFolder(String picked) async {
-    const inaccessible = (
-      path: null,
-      warning: 'This folder can’t be read directly. '
-          'Choose one stored on this device or on a connected drive.',
-    );
+    PickResult refuse(String warning) => (path: null, warning: warning);
 
     // Cloud providers hand back links such as content://… instead of a path.
-    // Look for "://" rather than parsing a URI: "C:\Photos" parses as a URI
-    // with the scheme "c", which used to rule out every folder on Windows.
-    if (picked.contains('://')) return inaccessible;
+    // Look for "://" rather than parsing a URI: "C:\Photos" parses as one with
+    // the scheme "c".
+    if (picked.contains('://')) {
+      return refuse('This folder can’t be read directly. '
+          'Choose one stored on this device or on a connected drive.');
+    }
+
+    final name = '“${p.basename(picked)}”';
+    if (await FileSystemEntity.isFile(picked)) {
+      return refuse('$name is not a folder. Choose the folder it is in.');
+    }
 
     // Trial read: confirm we can actually enumerate the directory.
     try {
       await Directory(picked).list().take(1).toList();
+    } on PathNotFoundException {
+      return refuse('$name could not be found. '
+          'Connect the drive it is on, or choose another folder.');
+    } on PathAccessException {
+      return refuse(
+        !kIsWeb && Platform.isMacOS
+            // Dropping a photo does not let the app into the folder around it.
+            ? 'Photo Sorter can only open $name once you choose the folder '
+                'itself. Drop the folder here, or pick it with the button.'
+            : '$name can’t be opened. '
+                'Check who is allowed to read it, or choose another folder.',
+      );
     } on FileSystemException {
-      return inaccessible;
+      return refuse('$name can’t be read. '
+          'Check the drive it is on, or choose another folder.');
     }
 
     return (path: picked, warning: null);

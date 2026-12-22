@@ -4,9 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'services/desktop_window.dart';
+import 'services/folder_access_service.dart';
 import 'services/prefs_service.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
@@ -21,9 +22,10 @@ Future<void> main() async {
     );
   });
 
-  final prefs = await SharedPreferences.getInstance();
+  final prefs = await PrefsService.open();
+  await FolderAccessService(prefs).restoreAll();
 
-  // Initialise window_manager on desktop (but not inside flutter test).
+  // Set up the window on desktop (but not inside flutter test).
   final isDesktop = !kIsWeb &&
       (Platform.isLinux || Platform.isMacOS || Platform.isWindows);
   final isTest = Platform.environment['FLUTTER_TEST'] == 'true';
@@ -31,26 +33,16 @@ Future<void> main() async {
   if (isDesktop && !isTest) {
     try {
       await windowManager.ensureInitialized();
-      const options = WindowOptions(
-        minimumSize: Size(720, 600),
-        size: Size(1100, 760),
-        title: 'Photo Sorter',
-      );
-      await windowManager.waitUntilReadyToShow(options, () async {
-        // Match the title bar to the app, which is always dark.
-        await windowManager.setBrightness(Brightness.dark);
-        await windowManager.center();
-        await windowManager.show();
-        await windowManager.focus();
-      });
-    } catch (_) {
-      // Ignore window_manager errors so tests and CI don't break.
+      if (!Platform.isMacOS) await DesktopWindow(prefs).open();
+    } catch (e) {
+      // The window then opens the way the runner made it.
+      debugPrint('Could not set up the window: $e');
     }
   }
 
   runApp(ProviderScope(
     overrides: [
-      prefsServiceProvider.overrideWithValue(PrefsService(prefs)),
+      prefsServiceProvider.overrideWithValue(prefs),
     ],
     child: const PhotoSorterApp(),
   ));
