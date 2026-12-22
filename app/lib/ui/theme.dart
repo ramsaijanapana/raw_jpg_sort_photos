@@ -84,6 +84,14 @@ abstract final class AppRadius {
 /// Below this width the app uses its phone layout.
 const compactWidth = 720.0;
 
+/// How long a change takes to explain itself: a panel turning into its result,
+/// a photo landing in its folder. Zero for people who asked their system for
+/// less motion.
+Duration motionOf(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 160);
+
 /// The one theme of the app. It is dark at any system setting, because a
 /// bright window around a photo makes the photo look darker than it is.
 ThemeData buildAppTheme() {
@@ -117,37 +125,36 @@ ThemeData buildAppTheme() {
     surfaceTint: Colors.transparent,
   );
 
-  const text = TextTheme(
-    headlineMedium: TextStyle(
-      fontFamily: 'Barlow Semi Condensed',
-      fontSize: 30,
-      height: 34 / 30,
-      fontWeight: FontWeight.w600,
-    ),
-    headlineSmall: TextStyle(
-      fontFamily: 'Barlow Semi Condensed',
-      fontSize: 23,
-      height: 28 / 23,
-      fontWeight: FontWeight.w600,
-    ),
-    titleLarge:
-        TextStyle(fontSize: 19, height: 24 / 19, fontWeight: FontWeight.w600),
-    titleMedium:
-        TextStyle(fontSize: 16, height: 22 / 16, fontWeight: FontWeight.w600),
-    titleSmall:
-        TextStyle(fontSize: 14, height: 20 / 14, fontWeight: FontWeight.w600),
-    bodyLarge:
-        TextStyle(fontSize: 16, height: 24 / 16, fontWeight: FontWeight.w400),
-    bodyMedium:
-        TextStyle(fontSize: 15, height: 22 / 15, fontWeight: FontWeight.w400),
-    bodySmall:
-        TextStyle(fontSize: 13, height: 18 / 13, fontWeight: FontWeight.w400),
-    labelLarge:
-        TextStyle(fontSize: 14, height: 20 / 14, fontWeight: FontWeight.w600),
-    labelMedium:
-        TextStyle(fontSize: 13, height: 16 / 13, fontWeight: FontWeight.w500),
-    labelSmall:
-        TextStyle(fontSize: 12, height: 16 / 12, fontWeight: FontWeight.w500),
+  // Letter spacing is always given: where a style leaves it out, Material adds
+  // its own, which was made for Roboto and pulls Barlow apart.
+  TextStyle style(
+    double size,
+    double line,
+    FontWeight weight, {
+    String family = 'Barlow',
+  }) =>
+      TextStyle(
+        fontFamily: family,
+        fontSize: size,
+        height: line / size,
+        fontWeight: weight,
+        letterSpacing: 0,
+      );
+  TextStyle headline(double size, double line) =>
+      style(size, line, FontWeight.w600, family: 'Barlow Semi Condensed');
+
+  final text = TextTheme(
+    headlineMedium: headline(30, 34),
+    headlineSmall: headline(23, 28),
+    titleLarge: style(19, 24, FontWeight.w600),
+    titleMedium: style(16, 22, FontWeight.w600),
+    titleSmall: style(14, 20, FontWeight.w600),
+    bodyLarge: style(16, 24, FontWeight.w400),
+    bodyMedium: style(15, 22, FontWeight.w400),
+    bodySmall: style(13, 18, FontWeight.w400),
+    labelLarge: style(14, 20, FontWeight.w600),
+    labelMedium: style(13, 16, FontWeight.w500),
+    labelSmall: style(12, 16, FontWeight.w500),
   );
 
   const controlShape =
@@ -156,6 +163,26 @@ ThemeData buildAppTheme() {
   const buttonText =
       TextStyle(fontFamily: 'Barlow', fontSize: 14, fontWeight: FontWeight.w600);
 
+  // Material marks keyboard focus with a tint too faint to find on a dark
+  // panel. The ring sits outside the control, so it shows on a filled one too.
+  WidgetStateProperty<BorderSide?> ringOnFocus([BorderSide? otherwise]) =>
+      WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.focused)
+            ? const BorderSide(
+                color: AppColors.ink,
+                width: 2,
+                strokeAlign: BorderSide.strokeAlignOutside,
+              )
+            : otherwise,
+      );
+  final focusTint = AppColors.accent.withValues(alpha: 0.32);
+
+  // Blue marks where you are.
+  Color whereYouAre(Set<WidgetState> states) =>
+      states.contains(WidgetState.selected)
+          ? AppColors.accent
+          : AppColors.inkMuted;
+
   return ThemeData(
     useMaterial3: true,
     brightness: Brightness.dark,
@@ -163,6 +190,7 @@ ThemeData buildAppTheme() {
     fontFamily: 'Barlow',
     textTheme: text,
     scaffoldBackgroundColor: AppColors.base,
+    focusColor: focusTint,
     dividerTheme: const DividerThemeData(
       color: AppColors.line,
       thickness: 1,
@@ -175,7 +203,7 @@ ThemeData buildAppTheme() {
         textStyle: buttonText,
         disabledBackgroundColor: AppColors.raised,
         disabledForegroundColor: AppColors.inkFaint,
-      ),
+      ).copyWith(side: ringOnFocus()),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
@@ -183,18 +211,18 @@ ThemeData buildAppTheme() {
         padding: buttonPadding,
         textStyle: buttonText,
         foregroundColor: AppColors.ink,
-        side: const BorderSide(color: AppColors.line),
-      ),
+      ).copyWith(side: ringOnFocus(const BorderSide(color: AppColors.line))),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         shape: controlShape,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         textStyle: buttonText,
-      ),
+      ).copyWith(side: ringOnFocus()),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(shape: controlShape),
+      style: IconButton.styleFrom(shape: controlShape)
+          .copyWith(side: ringOnFocus()),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: SegmentedButton.styleFrom(
@@ -205,8 +233,15 @@ ThemeData buildAppTheme() {
         selectedBackgroundColor: AppColors.raised,
         selectedForegroundColor: AppColors.ink,
         side: const BorderSide(color: AppColors.line),
+      ).copyWith(
+        // Segments share one border, so the focused one is tinted instead.
+        overlayColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.focused) ? focusTint : null,
+        ),
       ),
     ),
+    listTileTheme: const ListTileThemeData(shape: controlShape),
     checkboxTheme: const CheckboxThemeData(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(4)),
@@ -253,14 +288,29 @@ ThemeData buildAppTheme() {
       ),
       shape: controlShape,
     ),
-    navigationBarTheme: const NavigationBarThemeData(
+    navigationBarTheme: NavigationBarThemeData(
       backgroundColor: AppColors.panel,
       indicatorColor: AppColors.raised,
+      indicatorShape: controlShape,
       height: 64,
+      iconTheme: WidgetStateProperty.resolveWith(
+        (states) => IconThemeData(size: 24, color: whereYouAre(states)),
+      ),
+      labelTextStyle: WidgetStateProperty.resolveWith(
+        (states) => text.labelMedium!.copyWith(color: whereYouAre(states)),
+      ),
     ),
-    navigationRailTheme: const NavigationRailThemeData(
+    navigationRailTheme: NavigationRailThemeData(
       backgroundColor: AppColors.panel,
       indicatorColor: AppColors.raised,
+      indicatorShape: controlShape,
+      minWidth: 72,
+      selectedIconTheme: const IconThemeData(color: AppColors.accent),
+      unselectedIconTheme: const IconThemeData(color: AppColors.inkMuted),
+      selectedLabelTextStyle:
+          text.labelMedium!.copyWith(color: AppColors.accent),
+      unselectedLabelTextStyle:
+          text.labelMedium!.copyWith(color: AppColors.inkMuted),
     ),
   );
 }

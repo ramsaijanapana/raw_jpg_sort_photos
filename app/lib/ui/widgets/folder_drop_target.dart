@@ -38,8 +38,18 @@ class FolderDropTarget extends StatefulWidget {
 class _FolderDropTargetState extends State<FolderDropTarget> {
   bool _hovering = false;
 
+  void _setHovering(bool value) {
+    // Disabling the target ends a hover too, but reports it in the middle of
+    // the rebuild that disabled it. Nothing is showing then anyway.
+    if (!widget.enabled) {
+      _hovering = value;
+    } else {
+      setState(() => _hovering = value);
+    }
+  }
+
   Future<void> _onDrop(DropDoneDetails details) async {
-    setState(() => _hovering = false);
+    _setHovering(false);
     final path = details.files.firstOrNull?.path;
     if (path == null || path.isEmpty) return;
     final isFolder = await FileSystemEntity.isDirectory(path);
@@ -51,8 +61,8 @@ class _FolderDropTargetState extends State<FolderDropTarget> {
     if (!FolderDropTarget._supported) return widget.child;
     return DropTarget(
       enable: widget.enabled,
-      onDragEntered: (_) => setState(() => _hovering = true),
-      onDragExited: (_) => setState(() => _hovering = false),
+      onDragEntered: (_) => _setHovering(true),
+      onDragExited: (_) => _setHovering(false),
       onDragDone: _onDrop,
       child: Stack(
         fit: StackFit.passthrough,
@@ -63,7 +73,7 @@ class _FolderDropTargetState extends State<FolderDropTarget> {
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: AppColors.base.withValues(alpha: 0.85),
+                    color: AppColors.base.withValues(alpha: 0.92),
                     border: Border.all(color: AppColors.accent, width: 2),
                     borderRadius: const BorderRadius.all(AppRadius.panel),
                   ),
@@ -71,7 +81,7 @@ class _FolderDropTargetState extends State<FolderDropTarget> {
                     child: Text(
                       widget.message,
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.titleLarge,
+                      style: Theme.of(context).textTheme.headlineMedium,
                     ),
                   ),
                 ),
