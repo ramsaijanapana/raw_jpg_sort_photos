@@ -93,9 +93,14 @@ class StartView extends ConsumerWidget {
                   child: const Text('Open another folder'),
                 ),
               ] else
-                FilledButton(
+                FilledButton.icon(
                   onPressed: actions.pick,
-                  child: Text(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 48),
+                    visualDensity: VisualDensity.standard,
+                  ),
+                  icon: const Icon(Icons.folder_open, size: 20),
+                  label: Text(
                     open == null ? 'Open a folder' : 'Open another folder',
                   ),
                 ),

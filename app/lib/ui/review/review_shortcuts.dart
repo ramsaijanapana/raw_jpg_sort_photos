@@ -56,6 +56,8 @@ class ReviewShortcut {
   final bool repeats;
 }
 
+const _enterKeys = [LogicalKeyboardKey.enter, LogicalKeyboardKey.numpadEnter];
+
 ReviewKey _letter(String label, LogicalKeyboardKey key) =>
     ReviewKey([KeyCap(label)], [SingleActivator(key)]);
 
@@ -99,6 +101,7 @@ Map<String, List<ReviewShortcut>> reviewShortcuts(ReviewLayout layout) {
       ReviewShortcut(ReviewAction.keep, 'Keep', [
         if (single) up,
         _letter('K', LogicalKeyboardKey.keyK),
+        _letter('P', LogicalKeyboardKey.keyP),
       ]),
       ReviewShortcut(ReviewAction.skip, 'Skip', [
         if (single) down,
@@ -166,18 +169,20 @@ Map<String, List<ReviewShortcut>> reviewShortcuts(ReviewLayout layout) {
           [_letter('R', LogicalKeyboardKey.keyR)],
         ),
       ] else
-        const ReviewShortcut(ReviewAction.open, 'Open the photo', [
-          ReviewKey([
-            KeyCap('Enter'),
-          ], [
-            SingleActivator(LogicalKeyboardKey.enter),
-            SingleActivator(LogicalKeyboardKey.numpadEnter),
-          ]),
+        ReviewShortcut(ReviewAction.open, 'Open the photo', [
+          _letter('Space', LogicalKeyboardKey.space),
+          ReviewKey(
+            const [KeyCap('Enter')],
+            [for (final key in _enterKeys) SingleActivator(key)],
+          ),
         ]),
       ReviewShortcut(
         ReviewAction.switchLayout,
         single ? 'Contact sheet' : 'One photo',
-        [_letter('G', LogicalKeyboardKey.keyG)],
+        [
+          _letter('G', LogicalKeyboardKey.keyG),
+          if (single) _letter('Esc', LogicalKeyboardKey.escape),
+        ],
       ),
       ReviewShortcut(
         ReviewAction.exposure,
@@ -242,7 +247,7 @@ class _ReviewKeyboardState extends ConsumerState<ReviewKeyboard> {
     for (final shortcut in reviewShortcuts(layout).values.expand((s) => s)) {
       if (!shortcut.keys.any((key) => key.accepts(event))) continue;
       // Enter belongs to the button that has the focus, if there is one.
-      if (shortcut.action == ReviewAction.open &&
+      if (_enterKeys.contains(event.logicalKey) &&
           _focusManager.primaryFocus is! FocusScopeNode) {
         return KeyEventResult.ignored;
       }
@@ -282,54 +287,81 @@ class _ShortcutList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
+    final [decide, move, look] = [
+      for (final MapEntry(key: heading, value: shortcuts) in groups.entries)
+        _ShortcutGroup(heading, shortcuts),
+    ];
+    const gap = SizedBox(height: 16);
+    if (MediaQuery.sizeOf(context).width < 700 * textScaleOf(context)) {
+      return SizedBox(
+        width: 380,
+        child: Column(children: [decide, gap, move, gap, look]),
+      );
+    }
+    // Side by side, all of them are in sight even in a small window.
     return SizedBox(
-      width: 380,
-      child: Column(
+      width: 640,
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final MapEntry(key: heading, value: shortcuts)
-              in groups.entries) ...[
-            if (heading != groups.keys.first) const SizedBox(height: 16),
-            Semantics(
-              header: true,
-              child: Text(heading, style: text.titleSmall),
-            ),
-            const SizedBox(height: 4),
-            for (final shortcut in shortcuts)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        shortcut.label,
-                        style: text.bodyMedium
-                            ?.copyWith(color: AppColors.inkMuted),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    for (final (i, key) in shortcut.keys.indexed) ...[
-                      if (i > 0)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Text(
-                            'or',
-                            style: text.bodySmall
-                                ?.copyWith(color: AppColors.inkFaint),
-                          ),
-                        ),
-                      for (final (j, cap) in key.caps.indexed) ...[
-                        if (j > 0) const SizedBox(width: 3),
-                        cap,
-                      ],
-                    ],
-                  ],
-                ),
-              ),
-          ],
+          Expanded(child: Column(children: [decide, gap, move])),
+          const SizedBox(width: 40),
+          Expanded(child: look),
         ],
       ),
+    );
+  }
+}
+
+class _ShortcutGroup extends StatelessWidget {
+  const _ShortcutGroup(this.heading, this.shortcuts);
+
+  final String heading;
+  final List<ReviewShortcut> shortcuts;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(heading, style: text.titleSmall),
+        ),
+        const SizedBox(height: 4),
+        for (final shortcut in shortcuts)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    shortcut.label,
+                    style:
+                        text.bodyMedium?.copyWith(color: AppColors.inkMuted),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                for (final (i, key) in shortcut.keys.indexed) ...[
+                  if (i > 0)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        'or',
+                        style: text.bodySmall
+                            ?.copyWith(color: AppColors.inkFaint),
+                      ),
+                    ),
+                  for (final (j, cap) in key.caps.indexed) ...[
+                    if (j > 0) const SizedBox(width: 3),
+                    cap,
+                  ],
+                ],
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

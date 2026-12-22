@@ -102,7 +102,11 @@ void main() {
           ExportPhase.done,
     );
     await review.settle();
-    expect(inDialog('The export is done'), findsOneWidget);
+    expect(inDialog('2 photos exported'), findsOneWidget);
+    expect(
+      inDialog('4 files copied to ${p.basename(destination.path)}'),
+      findsOneWidget,
+    );
     final copied = {
       for (final file in destination.listSync()) p.basename(file.path),
     };
@@ -267,7 +271,7 @@ void main() {
     testWidgets('of a complete export closes with a click beside it',
         (tester) async {
       final review = await finish(tester, _copied);
-      expect(inDialog('The export is done'), findsOneWidget);
+      expect(inDialog('3 photos exported'), findsOneWidget);
       expect(inDialog('240 files copied to Selects'), findsOneWidget);
       expect(find.textContaining('could not be copied'), findsNothing);
       expect(find.textContaining('already'), findsNothing);

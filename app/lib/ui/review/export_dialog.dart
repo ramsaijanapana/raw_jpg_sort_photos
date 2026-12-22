@@ -330,7 +330,8 @@ class _Outcome extends ConsumerWidget {
 
   final ExportResult result;
 
-  String get _title {
+  /// [photos] is how many were to be exported, each as one file or more.
+  String _titleFor(int photos) {
     if (result.stoppedReason != null || result.cancelled) {
       return 'The export was stopped';
     }
@@ -338,7 +339,7 @@ class _Outcome extends ConsumerWidget {
     if (result.copied == 0 && result.alreadyThere > 0) {
       return 'Everything was already there';
     }
-    return 'The export is done';
+    return '${countOf(photos, 'photo')} exported';
   }
 
   /// The files that were not copied, by reason. When a card fails there can be
@@ -358,7 +359,7 @@ class _Outcome extends ConsumerWidget {
     final ExportResult(:copied, :alreadyThere) = result;
     final failed = result.failures.length;
     return _Step(
-      title: _title,
+      title: _titleFor(ref.read(cullControllerProvider).keptCount),
       content: [
         if (result.stoppedReason case final reason?) ...[
           MessageBanner(message: reason, tone: MessageTone.problem),

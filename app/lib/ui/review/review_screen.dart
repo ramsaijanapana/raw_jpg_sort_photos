@@ -397,7 +397,12 @@ class _PhotosState extends ConsumerState<_Photos> {
     final photos = _nothingToShow
         ? NothingToShow(onExport: widget.onExport)
         : single
-            ? Stage(key: _stage, zoom: _zoom, images: _images)
+            ? Stage(
+                key: _stage,
+                compact: compact,
+                zoom: _zoom,
+                images: _images,
+              )
             : ContactSheet(key: _sheet, compact: compact);
     final photosWithBars = LayoutBuilder(
       builder: (context, constraints) => Column(

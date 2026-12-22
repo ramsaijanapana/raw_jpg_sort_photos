@@ -34,7 +34,9 @@ void main() {
       expect(find.text('Recent folders'), findsNothing);
 
       review.filePick.path = folder.path;
-      await tester.tap(find.widgetWithText(FilledButton, 'Open a folder'));
+      final open = find.widgetWithText(FilledButton, 'Open a folder');
+      expect(tester.getSize(open).height, greaterThanOrEqualTo(48));
+      await tester.tap(open);
       await review.opened(folder);
       expect(find.byType(Stage), findsOneWidget);
     });

@@ -21,8 +21,14 @@ const _swipeGap = 24.0;
 
 /// The photo being decided on, as large as the window allows.
 class Stage extends ConsumerStatefulWidget {
-  const Stage({super.key, required this.zoom, required this.images});
+  const Stage({
+    super.key,
+    required this.compact,
+    required this.zoom,
+    required this.images,
+  });
 
+  final bool compact;
   final StageZoom zoom;
   final StageImages images;
 
@@ -47,14 +53,16 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   /// The edge the pointer is near: -1 is the left, 1 the right one.
   final _edge = ValueNotifier(0);
 
-  // Built only once, so that they are left alone when the photo changes. They
-  // follow by themselves what concerns them.
+  // Kept, so that they are left alone when the photo changes. They follow by
+  // themselves what concerns them.
   late final _decision = _Decision(zoom: widget.zoom);
-  late final _controls = [
-    _EdgeButton(edge: _edge, forward: false),
-    _EdgeButton(edge: _edge, forward: true),
-    _ZoomStatus(zoom: widget.zoom),
-  ];
+  late var _controls = _buildControls();
+
+  List<Widget> _buildControls() => [
+        _EdgeButton(edge: _edge, forward: false),
+        _EdgeButton(edge: _edge, forward: true),
+        _ZoomStatus(zoom: widget.zoom, compact: widget.compact),
+      ];
 
   Size _viewport = Size.zero;
   double _pixelRatio = 1;
@@ -85,6 +93,12 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
       cullControllerProvider.select((s) => (s.source, s.filter, s.flags)),
       (_, _) => _load(),
     );
+  }
+
+  @override
+  void didUpdateWidget(Stage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.compact != oldWidget.compact) _controls = _buildControls();
   }
 
   @override
@@ -757,9 +771,10 @@ class _EdgeButtonState extends ConsumerState<_EdgeButton> {
 
 /// How far the photo is zoomed in, and whether the next one will be too.
 class _ZoomStatus extends StatelessWidget {
-  const _ZoomStatus({required this.zoom});
+  const _ZoomStatus({required this.zoom, required this.compact});
 
   final StageZoom zoom;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -802,8 +817,10 @@ class _ZoomStatus extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(hold ? 'Zoom held' : 'Hold zoom'),
-                          const SizedBox(width: 8),
-                          const KeyCap('L'),
+                          if (!compact) ...const [
+                            SizedBox(width: 8),
+                            KeyCap('L'),
+                          ],
                         ],
                       ),
                     ),

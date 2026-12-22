@@ -35,6 +35,9 @@ void main() {
     );
     expect(review.current, 5, reason: 'a decision leads to the next photo');
 
+    await review.press(LogicalKeyboardKey.keyP);
+    expect(review.decisionOn(5), CullFlag.keep);
+
     await review.press(LogicalKeyboardKey.home);
     expect(review.current, 1);
     await review.press(LogicalKeyboardKey.keyU);
@@ -148,9 +151,14 @@ void main() {
     await review.press(LogicalKeyboardKey.keyZ);
     expect(review.decisionOn(2), CullFlag.undecided);
 
-    await review.press(LogicalKeyboardKey.enter);
-    expect(review.state.layout, ReviewLayout.single);
-    expect(review.current, 2);
+    for (final open in [LogicalKeyboardKey.enter, LogicalKeyboardKey.space]) {
+      await review.press(open);
+      expect(review.state.layout, ReviewLayout.single);
+      expect(review.current, 2);
+      expect(zoomOf(tester), 1);
+      await review.press(LogicalKeyboardKey.escape);
+      expect(review.state.layout, ReviewLayout.sheet);
+    }
   });
 
   testWidgets('works whatever was clicked last', (tester) async {
@@ -193,6 +201,10 @@ void main() {
     await review.press(LogicalKeyboardKey.enter);
     expect(review.decisionOn(2), CullFlag.keep);
     expect(review.state.layout, ReviewLayout.sheet);
+
+    await review.press(LogicalKeyboardKey.space);
+    expect(review.state.decidedCount, 2);
+    expect(review.state.layout, ReviewLayout.single);
   });
 
   testWidgets('rests while a dialog or menu is open, or the screen is hidden',
@@ -246,7 +258,7 @@ void main() {
         );
       }
       final onlySingle =
-          find.descendant(of: dialog, matching: find.text('Space'));
+          find.descendant(of: dialog, matching: find.text('R'));
       final onlySheet =
           find.descendant(of: dialog, matching: find.text('Row above'));
       final single = layout == ReviewLayout.single;

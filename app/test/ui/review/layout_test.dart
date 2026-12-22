@@ -12,6 +12,7 @@ import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/ui/review/contact_sheet.dart';
 import 'package:photo_sorter/ui/review/review_screen.dart';
 import 'package:photo_sorter/ui/review/stage.dart';
+import 'package:photo_sorter/ui/widgets/key_cap.dart';
 
 import 'harness.dart';
 
@@ -345,7 +346,39 @@ void main() {
     await review.settle();
     await tester.tap(find.byTooltip('Show the RAW'));
     expect(review.state.source, PhotoSource.raw);
+
+    // Holding the zoom does not ask for a key that a phone lacks.
+    await review.press(LogicalKeyboardKey.space);
+    expect(find.text('Hold zoom'), findsOneWidget);
+    expect(find.byType(KeyCap), findsNothing);
+    await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
     semantics.dispose();
+  });
+
+  testWidgets('the help shows all keys at once in a small window',
+      (tester) async {
+    final review = await ReviewTester.pump(
+      tester,
+      folder: makeShoot(3),
+      size: const Size(720, 600),
+    );
+    for (final layout in ReviewLayout.values) {
+      expect(review.state.layout, layout);
+      await tester.tap(find.byTooltip('Keyboard shortcuts (?)'));
+      await review.settle();
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.byType(Scrollable),
+            ),
+          )
+          .position;
+      expect(position.maxScrollExtent, 0, reason: layout.name);
+      await tester.tap(find.text('Close'));
+      await review.settle();
+      await review.press(LogicalKeyboardKey.keyG);
+    }
   });
 
   group('with a screen reader', () {
