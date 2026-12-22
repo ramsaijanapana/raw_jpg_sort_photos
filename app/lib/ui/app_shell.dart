@@ -63,21 +63,16 @@ class _AppShellState extends ConsumerState<AppShell> {
     ref.listen(shellTabProvider, (_, _) => _updatePlan());
     void show(ShellTab tab) => ref.read(shellTabProvider.notifier).show(tab);
 
-    return PopScope(
+    return CloseGuard(
       // Back leaves the app from Sort only. From Review it goes to Sort.
-      canPop: tab == ShellTab.sort,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) show(ShellTab.sort);
-      },
-      child: CloseGuard(
-        child: CallbackShortcuts(
-          bindings: {
-            for (final MapEntry(key: tab, value: destination)
-                in _destinations.entries)
-              destination.shortcut: () => show(tab),
-          },
-          child: _ShellLayout(tab: tab, onSelected: show),
-        ),
+      onBack: tab == ShellTab.sort ? null : () => show(ShellTab.sort),
+      child: CallbackShortcuts(
+        bindings: {
+          for (final MapEntry(key: tab, value: destination)
+              in _destinations.entries)
+            destination.shortcut: () => show(tab),
+        },
+        child: _ShellLayout(tab: tab, onSelected: show),
       ),
     );
   }

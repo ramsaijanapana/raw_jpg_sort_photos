@@ -74,7 +74,8 @@ void main() {
       overrides: [exportControllerProvider.overrideWith(_FakeExport.new)],
     );
     review.filePick.path = '/photos/Selects';
-    await tester.tap(find.textContaining('Export '));
+    // In two lines where there is little height.
+    await tester.tap(find.textContaining(RegExp(r'^Export\s')));
     await review.settle();
     final export =
         review.container.read(exportControllerProvider.notifier) as _FakeExport;
@@ -123,6 +124,21 @@ void main() {
     await review.press(LogicalKeyboardKey.end);
     await review.press(LogicalKeyboardKey.keyK);
     expect(review.decisionOn(4), CullFlag.keep);
+  });
+
+  testWidgets('a double click on the button opens it, and leaves it open',
+      (tester) async {
+    final review = await ReviewTester.pump(
+      tester,
+      folder: makeShoot(2, decisions: {1: 'keep'}),
+    );
+    final button = tester.getCenter(find.text('Export 1 kept'));
+    await tester.tapAt(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tapAt(button);
+    await review.settle();
+    expect(dialog, findsOneWidget);
   });
 
   group('the choice', () {
@@ -412,8 +428,10 @@ void main() {
   });
 
   for (final (size, textScale) in [
+    (const Size(320, 568), 1.3),
     (const Size(360, 640), 1.0),
     (const Size(360, 640), 1.3),
+    (const Size(568, 320), 2.0),
     (const Size(720, 600), 1.3),
   ]) {
     testWidgets('fits at ${size.width.toInt()} px, text x$textScale',

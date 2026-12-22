@@ -105,6 +105,10 @@ Duration motionOf(BuildContext context) =>
         ? Duration.zero
         : const Duration(milliseconds: 160);
 
+/// How long the second click of a double click can take to come. What has
+/// appeared under the pointer by then is not what it was meant for.
+const doubleClickTime = Duration(milliseconds: 500);
+
 /// The one theme of the app. It is dark at any system setting, because a
 /// bright window around a photo makes the photo look darker than it is.
 ThemeData buildAppTheme() {

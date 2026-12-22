@@ -12,6 +12,7 @@ import '../../state/cull_controller.dart';
 import '../../state/export_controller.dart';
 import '../counts.dart';
 import '../theme.dart';
+import '../widgets/app_dialog.dart';
 import '../widgets/message_banner.dart';
 import '../widgets/middle_ellipsis.dart';
 import 'folder_menu.dart';
@@ -20,7 +21,7 @@ import 'folder_menu.dart';
 /// outcome.
 Future<void> showExportDialog(BuildContext context, WidgetRef ref) {
   ref.read(exportControllerProvider.notifier).reset();
-  return showDialog(context: context, builder: (_) => const _ExportDialog());
+  return showAppDialog(context, (_) => const _ExportDialog());
 }
 
 class _ExportDialog extends ConsumerWidget {

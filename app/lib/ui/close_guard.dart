@@ -8,17 +8,22 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../state/cull_controller.dart';
 import '../state/export_controller.dart';
 import '../state/sort_controller.dart';
 import 'unsaved_decisions.dart';
+import 'widgets/app_dialog.dart';
 
-/// Lets work on the photos come to a good end before the window closes, and
-/// asks first if that would cut it short.
+/// Lets work on the photos come to a good end before the app closes, and asks
+/// first if that would cut it short.
 ///
 /// Closing in the middle would lose no photo, but leave files behind that are
 /// as large as photos and hidden from view.
 class CloseGuard extends ConsumerStatefulWidget {
-  const CloseGuard({super.key, required this.child});
+  const CloseGuard({super.key, this.onBack, required this.child});
+
+  /// What Android's back does as long as it does not leave the app.
+  final VoidCallback? onBack;
 
   final Widget child;
 
@@ -32,8 +37,8 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
   bool _isLeaving = false;
 
   // The systems have different ways to go about this. The close button of the
-  // window ends up in one place, quitting from a menu or logging out in the
-  // other, and sometimes one leads on to the other.
+  // window ends up in one place, quitting from a menu or logging out in
+  // another, and sometimes one leads on to the other. Android has its back.
 
   @override
   Future<void> onWindowClose() async {
@@ -42,6 +47,10 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
 
   Future<AppExitResponse> _onExitRequested() async =>
       await _mayClose() ? AppExitResponse.exit : AppExitResponse.cancel;
+
+  Future<void> _onBack() async {
+    if (await _mayClose()) await SystemNavigator.pop();
+  }
 
   @override
   void initState() {
@@ -84,10 +93,8 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
   Future<bool> _mayStopWork() async {
     final work = _workInProgress();
     if (work == null) return true;
-    final mayClose = await showDialog<bool>(
-      context: context,
-      builder: (_) => _StopDialog(work),
-    );
+    final mayClose =
+        await showAppDialog<bool>(context, (_) => _StopDialog(work));
     return mayClose ?? false;
   }
 
@@ -102,7 +109,19 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    final onBack = widget.onBack;
+    // Android leaves by itself when that costs nothing.
+    final isAtStake = ref.watch(_isWorkingProvider) ||
+        ref.watch(cullControllerProvider.select((review) => review.saveFailed));
+    return PopScope(
+      canPop: onBack == null && !isAtStake,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) (onBack ?? _onBack)();
+      },
+      child: widget.child,
+    );
+  }
 }
 
 final _isWorkingProvider = Provider.autoDispose<bool>(
@@ -134,7 +153,7 @@ enum _Work {
   /// Can't be stopped, because nobody could take back the rest afterwards.
   undoing(
     question: 'Files are being put back',
-    consequence: 'The window closes when all of them are.',
+    consequence: 'The app closes when all of them are.',
     no: 'Stay here',
   );
 
@@ -164,6 +183,10 @@ class _StopDialog extends ConsumerStatefulWidget {
 class _StopDialogState extends ConsumerState<_StopDialog> {
   late bool _isWaiting = widget.work == _Work.undoing;
 
+  /// Whether the last photo takes longer than photos do.
+  bool _isStuck = false;
+  Timer? _patience;
+
   @override
   void initState() {
     super.initState();
@@ -173,8 +196,16 @@ class _StopDialogState extends ConsumerState<_StopDialog> {
     });
   }
 
+  @override
+  void dispose() {
+    _patience?.cancel();
+    super.dispose();
+  }
+
   void _onWorkDone() {
-    if (!mounted) return;
+    // A question that has just been answered is still fading. What would close
+    // in its place is the screen below it, with the whole app.
+    if (!mounted || !ModalRoute.of(context)!.isCurrent) return;
     // Files that could not be put back have to be seen, and so has the report
     // when the work was done before the question was answered.
     final undo = ref.read(sortControllerProvider).undo;
@@ -186,6 +217,10 @@ class _StopDialogState extends ConsumerState<_StopDialog> {
   void _stop() {
     ref.read(sortControllerProvider.notifier).cancel();
     ref.read(exportControllerProvider.notifier).cancel();
+    _patience = Timer(
+      const Duration(seconds: 4),
+      () => setState(() => _isStuck = true),
+    );
     setState(() => _isWaiting = true);
   }
 
@@ -195,18 +230,27 @@ class _StopDialogState extends ConsumerState<_StopDialog> {
     void close(bool window) => Navigator.of(context).pop(window);
     if (_isWaiting && work != _Work.undoing) {
       return AlertDialog(
+        scrollable: true,
         title: const Text('Stopping after this photo'),
-        content: const Text('The window closes as soon as it is finished.'),
+        content: const Text('The app closes as soon as it is finished.'),
         actions: [
-          // For a drive that has stopped answering.
-          TextButton(
-            onPressed: () => close(true),
-            child: const Text('Close now'),
+          // For a drive that has stopped answering. Has its place from the
+          // start, so that the dialog does not grow.
+          Visibility(
+            visible: _isStuck,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: TextButton(
+              onPressed: () => close(true),
+              child: const Text('Close now'),
+            ),
           ),
         ],
       );
     }
     return AlertDialog(
+      scrollable: true,
       title: Text(work.question),
       content: Text(work.consequence),
       actions: [
