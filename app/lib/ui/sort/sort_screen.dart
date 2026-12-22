@@ -1,635 +1,316 @@
-import 'dart:io';
-
-import 'package:desktop_drop/desktop_drop.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart' as p;
 
 import '../../state/sort_controller.dart';
+import '../theme.dart';
 import '../widgets/folder_drop_target.dart';
+import 'sort_actions.dart';
+import 'sort_choices.dart';
+import 'sort_invitation.dart';
+import 'sort_outcome.dart';
+import 'sort_status.dart';
 
-class SortScreen extends ConsumerWidget {
+/// Separates a folder into `RAW/` and `JPG/`, in three moments on one screen:
+/// choose a folder, check what will happen to it, see what happened.
+class SortScreen extends ConsumerStatefulWidget {
   const SortScreen({super.key, this.active = true});
 
   /// Whether this screen is in front (see [FolderDropTarget.enabled]).
   final bool active;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(sortControllerProvider);
-    final ctrl = ref.read(sortControllerProvider.notifier);
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final sorting = state.phase == SortPhase.sorting;
-
-    return Scaffold(
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Header row (no chip)
-                Text(
-                  'Sort Photos',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                // Subtitle
-                Text(
-                  'Separate RAW and JPG files into tidy subfolders.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                // Folder pick card (hero + drop zone)
-                _FolderPickCard(
-                  inputPath: state.inputPath,
-                  onTap: sorting ? null : () => ctrl.pickInput(),
-                  onDropPath: sorting ? null : (path) => ctrl.dropInput(path),
-                ),
-                const SizedBox(height: 20),
-
-                // Output folder row
-                _OutputRow(
-                  outputPath: state.outputPath,
-                  onBrowse: sorting ? null : () => ctrl.pickOutput(),
-                ),
-                const SizedBox(height: 24),
-
-                // Sort button or Cancel button
-                SizedBox(
-                  height: 52,
-                  child: sorting
-                      ? OutlinedButton(
-                          onPressed: () => ctrl.cancel(),
-                          child: const Text('Cancel'),
-                        )
-                      : FilledButton(
-                          onPressed: state.inputPath == null
-                              ? null
-                              : () => ctrl.start(),
-                          child: const Text('Sort Photos'),
-                        ),
-                ),
-
-                // "Choose a folder to enable" hint when disabled
-                if (!sorting && state.inputPath == null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    'Choose a folder to enable',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-
-                // Progress indicator
-                if (sorting) ...[
-                  const SizedBox(height: 16),
-                  LinearProgressIndicator(
-                    value: state.progress != null
-                        ? state.progress!.current / state.progress!.total
-                        : null,
-                  ),
-                  const SizedBox(height: 8),
-                  if (state.progress != null)
-                    Text(
-                      '${state.progress!.fileName}   '
-                      '${state.progress!.current} / ${state.progress!.total}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                ],
-
-                const SizedBox(height: 20),
-
-                // Status card (no idle card)
-                _StatusCard(state: state),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  ConsumerState<SortScreen> createState() => _SortScreenState();
 }
 
-// ---------------------------------------------------------------------------
-// Folder pick card with drop zone
-// ---------------------------------------------------------------------------
+class _SortScreenState extends ConsumerState<SortScreen> {
+  /// What the screen showed last.
+  SortStatus? _last;
 
-class _FolderPickCard extends StatefulWidget {
-  const _FolderPickCard({
-    required this.inputPath,
-    required this.onTap,
-    required this.onDropPath,
-  });
-
-  final String? inputPath;
-  final VoidCallback? onTap;
-  final void Function(String path)? onDropPath;
+  /// Of the part that holds the outcome.
+  final _scroll = ScrollController();
 
   @override
-  State<_FolderPickCard> createState() => _FolderPickCardState();
-}
-
-class _FolderPickCardState extends State<_FolderPickCard> {
-  bool _dragging = false;
-
-  bool get _isDesktop =>
-      !kIsWeb && (Platform.isLinux || Platform.isMacOS || Platform.isWindows);
-
-  void _handleDrop(DropDoneDetails details) {
-    if (widget.onDropPath == null) return;
-    final files = details.files;
-    if (files.isEmpty) return;
-    final first = files.first.path;
-    // If it's a directory use it directly; otherwise use parent.
-    final dir = Directory(first);
-    if (dir.existsSync()) {
-      widget.onDropPath!(first);
-    } else {
-      widget.onDropPath!(p.dirname(first));
-    }
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final hasFolder = widget.inputPath != null;
-
-    Widget card = AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      constraints: const BoxConstraints(minHeight: 140),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: _dragging
-              ? cs.primary
-              : hasFolder
-                  ? cs.primary
-                  : cs.outline,
-          width: _dragging ? 2.0 : (hasFolder ? 2.0 : 1.5),
-        ),
-        color: _dragging
-            ? cs.primary.withValues(alpha: 0.08)
-            : theme.colorScheme.surface,
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: widget.onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: _dragging
-              ? _DropHint(cs: cs)
-              : hasFolder
-                  ? _FolderContent(
-                      inputPath: widget.inputPath!,
-                      theme: theme,
-                      cs: cs,
-                    )
-                  : _EmptyContent(
-                      theme: theme,
-                      cs: cs,
-                      isDesktop: _isDesktop,
-                    ),
+    // Everything but the progress, which has a widget of its own.
+    ref.watch(
+      sortControllerProvider.select(
+        (s) => (
+          s.phase,
+          s.inputPath,
+          s.outputPath,
+          s.plan,
+          s.planning,
+          s.result,
+          s.undo,
+          s.message,
+          s.includeSidecars,
+          s.onConflict,
         ),
       ),
     );
+    // News comes at the top, wherever the person scrolled to in the meantime.
+    ref.listen(sortControllerProvider.select((s) => s.phase), (_, _) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    });
 
-    if (_isDesktop) {
-      card = DropTarget(
-        onDragEntered: (_) => setState(() => _dragging = true),
-        onDragExited: (_) => setState(() => _dragging = false),
-        onDragDone: (details) {
-          setState(() => _dragging = false);
-          _handleDrop(details);
-        },
-        child: card,
+    final controller = ref.read(sortControllerProvider.notifier);
+    final state = ref.read(sortControllerProvider);
+    final isWide = MediaQuery.sizeOf(context).width >= compactWidth;
+    final Widget child;
+    if (state.inputPath == null) {
+      _last = null;
+      child = SortInvitation(
+        problem: state.message,
+        onChoose: controller.pickInput,
       );
+    } else {
+      final status = _last = SortStatus(state, last: _last);
+      child = isWide
+          ? _WideLayout(status, scroll: _scroll)
+          : _CompactLayout(status, scroll: _scroll);
     }
 
-    return card;
-  }
-}
-
-class _DropHint extends StatelessWidget {
-  const _DropHint({required this.cs});
-  final ColorScheme cs;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: cs.primaryContainer,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(Icons.drive_folder_upload_outlined,
-              color: cs.onPrimaryContainer),
-        ),
-        const SizedBox(width: 16),
-        Text(
-          'Drop folder to sort',
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            color: cs.primary,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ],
+    return FolderDropTarget(
+      message: 'Drop to sort this folder',
+      enabled: widget.active && !state.busy,
+      onFolder: controller.dropInput,
+      child: child,
     );
   }
 }
 
-class _FolderContent extends StatelessWidget {
-  const _FolderContent({
-    required this.inputPath,
-    required this.theme,
-    required this.cs,
-  });
-  final String inputPath;
-  final ThemeData theme;
-  final ColorScheme cs;
+/// Choices on the left, what they lead to on the right.
+class _WideLayout extends StatelessWidget {
+  const _WideLayout(this.status, {required this.scroll});
+
+  final SortStatus status;
+  final ScrollController scroll;
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
     return Row(
-      children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: cs.secondaryContainer,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(Icons.folder_open, color: cs.onSecondaryContainer),
-        ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                p.basename(inputPath),
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                inputPath,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: cs.onSurfaceVariant,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-        ),
-        Icon(Icons.check_circle, color: Colors.green.shade600),
-      ],
-    );
-  }
-}
-
-class _EmptyContent extends StatelessWidget {
-  const _EmptyContent({
-    required this.theme,
-    required this.cs,
-    required this.isDesktop,
-  });
-  final ThemeData theme;
-  final ColorScheme cs;
-  final bool isDesktop;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: cs.secondaryContainer,
-            shape: BoxShape.circle,
-          ),
-          child: Icon(
-            Icons.create_new_folder_outlined,
-            color: cs.onSecondaryContainer,
-            size: 32,
-          ),
-        ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Choose your photo folder',
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                isDesktop
-                    ? 'Click to browse — or drop a folder here'
-                    : 'Tap to browse',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: cs.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _OutputRow extends StatelessWidget {
-  const _OutputRow({required this.outputPath, required this.onBrowse});
-
-  final String? outputPath;
-  final VoidCallback? onBrowse;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Text(
-              'OUTPUT FOLDER',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: cs.onSurfaceVariant,
-                letterSpacing: 1.0,
-              ),
-            ),
-            const Spacer(),
-            Flexible(
-              child: Text(
-                'optional',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: cs.onSurfaceVariant,
+        SizedBox(
+          width: (size.width * 0.35).clamp(300, 400),
+          child: Material(
+            color: AppColors.panel,
+            child: SafeArea(
+              right: false,
+              child: Padding(
+                // Puts the folder's name on one line with the headline.
+                padding: const EdgeInsets.fromLTRB(16, 32, 16, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _Header(status),
+                    const SizedBox(height: 28),
+                    Expanded(child: _panel(context)),
+                  ],
                 ),
-                textAlign: TextAlign.right,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
-          ],
+          ),
         ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: InputDecorator(
-                decoration: InputDecoration(
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
+        const VerticalDivider(),
+        Expanded(
+          child: SafeArea(
+            left: false,
+            child: CustomScrollView(
+              controller: scroll,
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: size.width < 1000 ? 24 : 40,
+                    vertical: 28,
                   ),
-                  border: const OutlineInputBorder(),
-                  hintText: 'Same as input folder',
-                ),
-                child: Text(
-                  outputPath ?? 'Same as input folder',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color:
-                        outputPath == null ? cs.onSurfaceVariant : cs.onSurface,
+                  sliver: SliverConstrainedCrossAxis(
+                    maxExtent: 720,
+                    sliver: SliverMainAxisGroup(
+                      slivers: [
+                        SliverToBoxAdapter(child: OutcomeWords(status)),
+                        UndoNotes(status),
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(vertical: 28),
+                          sliver: SliverToBoxAdapter(
+                            child: OutcomeDrawing(
+                              status,
+                              // Fills a tall window and leaves room for notes.
+                              sheetHeight:
+                                  ((size.height - 560) / 2).clamp(56, 110),
+                            ),
+                          ),
+                        ),
+                        OutcomeNotes(status),
+                      ],
+                    ),
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
+              ],
             ),
-            const SizedBox(width: 8),
-            FilledButton.tonal(
-              onPressed: onBrowse,
-              child: const Text('Browse'),
-            ),
-          ],
+          ),
         ),
       ],
     );
   }
-}
 
-class _StatusCard extends StatelessWidget {
-  const _StatusCard({required this.state});
-
-  final SortUiState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    switch (state.phase) {
-      case SortPhase.idle:
-        // No idle card — show nothing.
-        return const SizedBox.shrink();
-
-      case SortPhase.sorting || SortPhase.undoing || SortPhase.undone:
-        return const SizedBox.shrink();
-
-      case SortPhase.done:
-        final result = state.result!;
-        final basename =
-            result.outputPath.split(RegExp(r'[/\\]')).last;
-        final verb = result.moved ? 'Moved' : 'Copied';
-
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+  /// The choices, which turn into the next steps once the folder is sorted.
+  Widget _panel(BuildContext context) {
+    const beside = EdgeInsets.symmetric(horizontal: 8);
+    const problemPadding = EdgeInsets.fromLTRB(8, 0, 8, 24);
+    // One fades out before the other fades in, or their texts would mix.
+    const half = Interval(0.5, 1);
+    return AnimatedSwitcher(
+      duration: motionOf(context),
+      switchInCurve: half,
+      switchOutCurve: half,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.topCenter,
+        children: [...previous, ?current],
+      ),
+      child: status.isSettled
+          ? SingleChildScrollView(
+              key: const ValueKey('settled'),
+              child: Column(
+                children: [
+                  ProblemBanner(status, padding: problemPadding),
+                  Padding(padding: beside, child: MainAction(status)),
+                  const SizedBox(height: 12),
+                  NextSteps(status),
+                ],
+              ),
+            )
+          : Column(
+              key: const ValueKey('choosing'),
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.check_circle,
-                      color: Colors.green.shade600,
-                      size: 22,
+                Flexible(
+                  // In a low window the last choice may be out of sight, which
+                  // only a scrollbar that stays gives away.
+                  child: ScrollbarTheme(
+                    data: const ScrollbarThemeData(
+                      thumbVisibility: WidgetStatePropertyAll(true),
+                      thickness: WidgetStatePropertyAll(6),
+                      crossAxisMargin: 0,
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'All done!',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: [
+                          ProblemBanner(status, padding: problemPadding),
+                          SortChoices(status),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$verb into $basename',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: cs.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _StatTile(
-                        number: '${result.rawCount}',
-                        label: 'RAW → RAW/',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _StatTile(
-                        number: '${result.jpgCount}',
-                        label: 'JPG → JPG/',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _StatTile(
-                        number: '${result.skipped}',
-                        label: 'duplicates skipped',
-                      ),
-                    ),
-                  ],
-                ),
+                const SizedBox(height: 24),
+                Padding(padding: beside, child: MainAction(status)),
               ],
             ),
-          ),
-        );
-
-      case SortPhase.cancelled:
-        return Card(
-          color: cs.tertiaryContainer,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Sort stopped',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: cs.onTertiaryContainer,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  state.message ?? 'Sort was cancelled.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: cs.onTertiaryContainer,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-
-      case SortPhase.empty:
-        return Card(
-          color: cs.tertiaryContainer,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.info_outline,
-                  color: cs.onTertiaryContainer,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    state.message ??
-                        'No RAW or JPG files found in the selected folder.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: cs.onTertiaryContainer,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-
-      case SortPhase.error:
-        return Card(
-          color: cs.errorContainer,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.error_outline,
-                  color: cs.onErrorContainer,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    state.message ?? 'An unknown error occurred.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: cs.onErrorContainer,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-    }
+    );
   }
 }
 
-class _StatTile extends StatelessWidget {
-  const _StatTile({required this.number, required this.label});
+/// Everything below each other, with the main action within reach of the
+/// thumb.
+class _CompactLayout extends StatelessWidget {
+  const _CompactLayout(this.status, {required this.scroll});
 
-  final String number;
-  final String label;
+  final SortStatus status;
+  final ScrollController scroll;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
-      decoration: BoxDecoration(
-        color: cs.secondaryContainer,
-        borderRadius: BorderRadius.circular(12),
-      ),
+    return SafeArea(
+      bottom: false,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            number,
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: cs.onSecondaryContainer,
+          Expanded(
+            child: CustomScrollView(
+              controller: scroll,
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(8, 20, 8, 0),
+                  sliver: SliverToBoxAdapter(child: _Header(status)),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverToBoxAdapter(
+                    child: ProblemBanner(
+                      status,
+                      padding: const EdgeInsets.only(top: 16),
+                    ),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                  sliver: SliverToBoxAdapter(child: OutcomeWords(status)),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: UndoNotes(status),
+                ),
+                if (!status.isSettled)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(8, 24, 8, 0),
+                    sliver: SliverToBoxAdapter(child: SortChoices(status)),
+                  ),
+                SliverPadding(
+                  key: const ValueKey('drawing'),
+                  padding: const EdgeInsets.fromLTRB(16, 28, 16, 28),
+                  sliver: SliverToBoxAdapter(
+                    child: OutcomeDrawing(status, sheetHeight: 48),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: OutcomeNotes(status),
+                ),
+                if (status.isSettled)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                    sliver: SliverToBoxAdapter(
+                      child: NextSteps(status, withUndo: false),
+                    ),
+                  ),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: cs.onSecondaryContainer,
-            ),
-            textAlign: TextAlign.center,
+          const Divider(),
+          Container(
+            color: AppColors.panel,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: MainAction(status, withUndo: true),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The chosen folder, with a way to change it as long as that means anything.
+class _Header extends ConsumerWidget {
+  const _Header(this.status);
+
+  final SortStatus status;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: FolderHeader(
+        path: status.input,
+        onChange: status.state.busy || status.isSettled
+            ? null
+            : ref.read(sortControllerProvider.notifier).pickInput,
       ),
     );
   }

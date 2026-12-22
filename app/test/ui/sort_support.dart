@@ -343,7 +343,7 @@ final situations = <String, SortUiState>{
       total: 86,
     ),
   ),
-  'disk full': const SortUiState(
+  'disk full': SortUiState(
     phase: SortPhase.done,
     inputPath: shoot,
     outputPath: backup,
@@ -355,7 +355,9 @@ final situations = <String, SortUiState>{
       moved: false,
       outputPath: backup,
       total: 86,
-      stoppedReason: 'The disk is full',
+      failures: [FileFailure(path: raw(20), reason: 'The disk is full')],
+      stoppedReason: 'The disk is full. Free some space, then start again. '
+          'What is already there will not be copied twice.',
     ),
   ),
   'a bad drop after sorting': SortUiState(

@@ -66,21 +66,15 @@ void main() {
     expect(find.text('Review'), findsWidgets);
   });
 
-  // 2. Sort screen: Sort Photos button exists; no folder → error card on tap.
-  testWidgets('sort screen: button exists, tapping without folder shows error',
+  // 2. Sort screen: asks for a folder; without one there is nothing to sort.
+  testWidgets('sort screen: asks for a folder before it offers to sort',
       (tester) async {
     await pumpApp(tester, const Size(1100, 760));
 
     // The Sort tab should be visible by default.
-    expect(find.text('Sort Photos'), findsWidgets);
-
-    // The FilledButton "Sort Photos" should be disabled (no input chosen).
-    final btn = find.widgetWithText(FilledButton, 'Sort Photos');
-    expect(btn, findsOneWidget);
-
-    // Button is disabled (onPressed == null) until a folder is picked.
-    final button = tester.widget<FilledButton>(btn);
-    expect(button.onPressed, isNull);
+    expect(find.text('Choose a folder of photos'), findsOneWidget);
+    expect(find.text('Choose folder'), findsOneWidget);
+    expect(find.textContaining('Move'), findsNothing);
   });
 
   // 3. Review screen shows empty hint.
