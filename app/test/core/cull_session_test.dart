@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:photo_sorter/core/cull_session.dart';
 import 'package:photo_sorter/core/models.dart';
+
+import 'file_helpers.dart';
 
 void main() {
   late Directory tmp;
@@ -166,6 +169,279 @@ void main() {
       session.setFlag('photo1', CullFlag.undecided);
       expect(session.flags.containsKey('photo1'), isFalse);
       expect(session.flagFor('photo1'), CullFlag.undecided);
+    });
+  });
+
+  group('a damaged file', () {
+    const original = '{"IMG_1":"keep","IMG_2":"skip","IMG_3":"ke';
+
+    test('gives up every decision that is complete, and says so', () async {
+      put(tmp, cullSessionFileName, original);
+
+      final session = await CullSession.load(tmp);
+
+      expect(session.flags, {
+        'IMG_1': CullFlag.keep,
+        'IMG_2': CullFlag.skip,
+      });
+      expect(session.loadIssue, contains('2 decisions'));
+    });
+
+    test('of a large shoot', () async {
+      final decisions = [for (var i = 1; i <= 1200; i++) '"IMG_$i":"keep"'];
+      put(tmp, cullSessionFileName, '{${decisions.join(',')},"IMG_');
+
+      final session = await CullSession.load(tmp);
+
+      expect(session.loadIssue, contains('1,200 decisions'));
+    });
+
+    test('is kept under another name, which the message gives', () async {
+      put(tmp, cullSessionFileName, original);
+
+      final session = await CullSession.load(tmp);
+      await session.save(tmp);
+
+      final kept = treeOf(tmp)..remove(cullSessionFileName);
+      expect(kept.values, [original]);
+      expect(session.loadIssue, contains(kept.keys.single));
+    });
+
+    test('is reported once, and does not lose what was recovered', () async {
+      put(tmp, cullSessionFileName, original);
+      await CullSession.load(tmp);
+
+      final again = await CullSession.load(tmp);
+
+      expect(again.loadIssue, isNull);
+      expect(again.flags, hasLength(2));
+      expect(treeOf(tmp), hasLength(2));
+    });
+
+    test('does not replace one that was kept earlier', () async {
+      put(tmp, cullSessionFileName, original);
+      await CullSession.load(tmp);
+      put(tmp, cullSessionFileName, '{"IMG_9":"keep');
+      final session = await CullSession.load(tmp);
+
+      expect(session.flags, isEmpty);
+      expect(session.loadIssue, isNotNull);
+      expect(
+        treeOf(tmp).values,
+        containsAll([original, '{"IMG_9":"keep']),
+      );
+    });
+
+    test('with the rest of an older, longer one behind it', () async {
+      // What two overlapping writes used to leave behind.
+      put(
+        tmp,
+        cullSessionFileName,
+        r'{"IMG_1":"skip","\u00c9":"keep"}G_2":"keep","IMG_1":"keep","IMG_3":"skip"}',
+      );
+
+      final session = await CullSession.load(tmp);
+
+      expect(session.flags, {
+        'IMG_1': CullFlag.skip,
+        'É': CullFlag.keep,
+        'IMG_3': CullFlag.skip,
+      });
+    });
+
+    test('that is not even text, or empty', () async {
+      final file = File(p.join(tmp.path, cullSessionFileName))
+        ..writeAsBytesSync([0, 0xff, 0xfe, ...'"IMG_1": "keep"'.codeUnits, 0]);
+      expect((await CullSession.load(tmp)).flags, {'IMG_1': CullFlag.keep});
+
+      file.writeAsStringSync('');
+      final empty = await CullSession.load(tmp);
+      expect(empty.flags, isEmpty);
+      expect(empty.loadIssue, isNotNull);
+    });
+
+    test('cannot be kept in a folder that refuses files, but still loads',
+        () async {
+      put(tmp, cullSessionFileName, original);
+      final before = treeOf(tmp);
+      if (!makeReadOnly(tmp)) {
+        return markTestSkipped('Folders can’t be made read-only here');
+      }
+
+      final session = await CullSession.load(tmp);
+
+      expect(session.flags, hasLength(2));
+      expect(session.loadIssue, isNotNull);
+      expect(treeOf(tmp), before);
+    });
+  });
+
+  group('a file that cannot be read', () {
+    test('is an error rather than an empty session', () async {
+      Directory(p.join(tmp.path, cullSessionFileName)).createSync();
+
+      await expectLater(
+        CullSession.load(tmp),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+
+    test('so is a folder that has gone', () async {
+      await expectLater(
+        CullSession.load(Directory(p.join(tmp.path, 'gone'))),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+  });
+
+  group('shared with the older Python app', () {
+    test('reads what json.dumps(indent=2) writes', () async {
+      put(
+        tmp,
+        cullSessionFileName,
+        '{\n  "IMG_1": "keep",\n  "\\u00c9t\\u00e9 \\ud83c\\udf05": "skip"\n}',
+      );
+
+      final session = await CullSession.load(tmp);
+
+      expect(session.loadIssue, isNull);
+      expect(session.flags, {'IMG_1': CullFlag.keep, 'Été 🌅': CullFlag.skip});
+    });
+
+    test('writes plain ASCII, which Python reads whatever its encoding',
+        () async {
+      final names = {'Été 🌅': CullFlag.keep, r'a"b\c': CullFlag.skip};
+      await CullSession(names).save(tmp);
+
+      final bytes = File(p.join(tmp.path, cullSessionFileName)).readAsBytesSync();
+      expect(bytes.every((byte) => byte < 128), isTrue);
+      expect(jsonDecode(ascii.decode(bytes)), {'Été 🌅': 'keep', r'a"b\c': 'skip'});
+      expect((await CullSession.load(tmp)).flags, names);
+    });
+  });
+
+  group('saving', () {
+    Map<String, CullFlag> many(int count, [CullFlag flag = CullFlag.keep]) =>
+        {for (var i = 0; i < count; i++) 'IMG_$i': flag};
+
+    test('never shows a half-written file', () async {
+      await CullSession(many(10)).save(tmp);
+      final file = File(p.join(tmp.path, cullSessionFileName));
+      var saving = true;
+      final saves = () async {
+        for (var i = 0; i < 60; i++) {
+          await CullSession(many(i.isEven ? 4000 : 10)).save(tmp);
+        }
+        saving = false;
+      }();
+
+      while (saving) {
+        final read = jsonDecode(await file.readAsString()) as Map;
+        expect(read.length, anyOf(10, 4000));
+      }
+      await saves;
+      expect(treeOf(tmp), hasLength(1));
+    });
+
+    test('at the same time leaves one of them, whole', () async {
+      for (var round = 0; round < 20; round++) {
+        final results = await Future.wait([
+          for (var i = 0; i < 12; i++)
+            CullSession(many(i.isEven ? 4000 : 10)).save(tmp),
+        ]);
+
+        expect(results, everyElement(isTrue));
+        final session = await CullSession.load(tmp);
+        expect(session.loadIssue, isNull);
+        expect(session.flags, hasLength(10), reason: 'the last one asked for');
+      }
+    });
+
+    test('that fails leaves the saved decisions as they were', () async {
+      final disk = smallDisk(64);
+      if (disk == null) return markTestSkipped('Needs a disk of its own');
+      expect(await CullSession(many(100)).save(disk), isTrue);
+
+      expect(await CullSession(many(20000)).save(disk), isFalse);
+
+      expect(treeOf(disk), hasLength(1));
+      final session = await CullSession.load(disk);
+      expect(session.loadIssue, isNull);
+      expect(session.flags, hasLength(100));
+    });
+  });
+
+  group('SessionWriter', () {
+    Map<String, CullFlag> snapshot(int i) => {'IMG_$i': CullFlag.keep};
+
+    String saved() => (jsonDecode(
+          File(p.join(tmp.path, cullSessionFileName)).readAsStringSync(),
+        ) as Map)
+            .keys
+            .single as String;
+
+    test('writes only the newest snapshot once it is free again', () async {
+      final writer = SessionWriter(tmp);
+      final done = <int, String>{};
+      final first = writer.write(snapshot(0));
+      await Future<void>.delayed(Duration.zero);
+
+      await Future.wait([
+        first.then((_) => done[0] = saved()),
+        for (var i = 1; i <= 50; i++)
+          writer.write(snapshot(i)).then((ok) {
+            expect(ok, isTrue);
+            done[i] = saved();
+          }),
+      ]);
+
+      // None of those that waited was written on its own.
+      expect({for (var i = 1; i <= 50; i++) done[i]}, {'IMG_50'});
+      expect(saved(), 'IMG_50');
+    });
+
+    test('goes on after a write that failed', () async {
+      final folder = Directory(p.join(tmp.path, 'later'));
+      final writer = SessionWriter(folder);
+
+      expect(await writer.write(snapshot(1)), isFalse);
+      folder.createSync();
+      expect(await writer.write(snapshot(2)), isTrue);
+    });
+
+    test('keeps the snapshot it was given', () async {
+      final flags = snapshot(1);
+      final writing = SessionWriter(tmp).write(flags);
+      flags['IMG_2'] = CullFlag.skip;
+      await writing;
+
+      expect((await CullSession.load(tmp)).flags, snapshot(1));
+    });
+
+    testWidgets('a save from a widget test does not hold up later ones',
+        (tester) async {
+      // Not awaited: it cannot finish while the clock of the test stands still.
+      unawaited(SessionWriter(tmp).write(snapshot(1)));
+
+      final reopened = await tester.runAsync(() => CullSession.load(tmp));
+
+      expect(reopened?.flags, snapshot(1));
+    });
+
+    test('opening the folder again sees every decision made before', () async {
+      for (var round = 0; round < 20; round++) {
+        final writer = SessionWriter(tmp);
+        unawaited(writer.write(snapshot(round)));
+        await Future<void>.delayed(Duration.zero);
+        unawaited(writer.write(snapshot(round + 100)));
+
+        final reopened = await CullSession.load(tmp);
+
+        expect(reopened.flags, snapshot(round + 100));
+        unawaited(writer.write(snapshot(round + 200)));
+        await SessionWriter(tmp).write(snapshot(round + 300));
+        expect(saved(), 'IMG_${round + 300}');
+      }
     });
   });
 }

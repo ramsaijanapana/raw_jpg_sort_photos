@@ -3,6 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:photo_sorter/core/scanner.dart';
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/core/sorter.dart';
+
+import 'file_helpers.dart';
 
 void main() {
   late Directory tmp;
@@ -186,6 +189,221 @@ void main() {
       expect(pairs[0], isA<PhotoPair>());
       expect(pairs[0].raw, isA<File>());
       expect(pairs[0].stem, isA<String>());
+    });
+  });
+
+  group('scanPhotos', () {
+    /// One line per photo: its id, then its files relative to the folder.
+    Future<List<String>> scan() async {
+      String at(File? file) => file == null
+          ? '-'
+          : p.split(p.relative(file.path, from: tmp.path)).join('/');
+      return [
+        for (final photo in await scanPhotos(tmp))
+          [
+            '${photo.id}:',
+            at(photo.raw),
+            at(photo.jpg),
+            ...[for (final xmp in photo.sidecars) '+${at(xmp)}']..sort(),
+          ].join(' '),
+      ];
+    }
+
+    void putAll(List<String> names) {
+      for (final name in names) {
+        put(tmp, name);
+      }
+    }
+
+    group('pairing', () {
+      test('JPGs without a RAW are photos too', () async {
+        putAll(['A.ARW', 'A.JPG', 'B.JPG', 'JPG/C.JPG']);
+
+        expect(await scan(), ['A: A.ARW A.JPG', 'B: - B.JPG', 'C: - JPG/C.JPG']);
+      });
+
+      test('does not care about case', () async {
+        putAll(['IMG_1.ARW', 'img_1.jpg', 'RAW/B.arw', 'JPG/b.JPEG']);
+
+        expect(await scan(), ['B: RAW/B.arw JPG/b.JPEG', 'IMG_1: IMG_1.ARW img_1.jpg']);
+      });
+
+      test('a RAW prefers the JPG of its own place', () async {
+        putAll(['A.ARW', 'A.JPG', 'RAW/A.ARW', 'JPG/A.JPG']);
+
+        expect(await scan(), ['A: RAW/A.ARW JPG/A.JPG', 'A.ARW: A.ARW A.JPG']);
+      });
+
+      test('a RAW takes a JPG from the other place when it is free', () async {
+        putAll(['A.ARW', 'JPG/A.JPG', 'RAW/B.ARW', 'B.JPG']);
+
+        expect(await scan(), ['A: A.ARW JPG/A.JPG', 'B: RAW/B.ARW B.JPG']);
+      });
+
+      test('but not the JPG of another RAW', () async {
+        putAll(['A.ARW', 'RAW/A.ARW', 'JPG/A.JPG', 'B.ARW', 'B.JPG', 'RAW/B.ARW']);
+
+        expect(await scan(), [
+          'A: RAW/A.ARW JPG/A.JPG',
+          'A.ARW: A.ARW -',
+          'B: RAW/B.ARW -',
+          'B.ARW: B.ARW B.JPG',
+        ]);
+      });
+
+      test('two RAW files of one name share the JPG', () async {
+        putAll(['A.DNG', 'A.CR2', 'A.JPG']);
+
+        expect(await scan(), ['A: A.CR2 A.JPG', 'A.DNG: A.DNG A.JPG']);
+      });
+
+      test('a second JPG of the same name is a photo of its own', () async {
+        putAll(['A.ARW', 'A.JPG', 'A.jpeg', 'JPG/A.JPG']);
+
+        expect(await scan(), [
+          'A: - JPG/A.JPG',
+          'A.ARW: A.ARW A.JPG',
+          'A.jpeg: - A.jpeg',
+        ]);
+      });
+
+      test('the JPG of the camera goes before one exported next to it',
+          () async {
+        putAll(['A.ARW', 'A.jpeg', 'A.jpg']);
+
+        expect(await scan(), ['A: A.ARW A.jpg', 'A.jpeg: - A.jpeg']);
+      });
+
+      test('the exact name goes before one that differs in case', () async {
+        if (ignoresCase(tmp)) return markTestSkipped('This drive ignores case');
+        putAll(['a.arw', 'A.JPG', 'a.JPG']);
+
+        expect(await scan(), ['A.JPG: - A.JPG', 'a: a.arw a.JPG']);
+      });
+
+      test('photos in the wrong subfolder are found, too', () async {
+        putAll(['RAW/A.ARW', 'RAW/A.JPG', 'JPG/B.ARW']);
+
+        expect(await scan(), ['A: RAW/A.ARW RAW/A.JPG', 'B: JPG/B.ARW -']);
+      });
+    });
+
+    group('ids', () {
+      test('a later import does not take over the decision', () async {
+        putAll(['RAW/IMG_1.ARW', 'JPG/IMG_2.JPG', 'IMG_1.ARW', 'IMG_2.JPG']);
+
+        expect(await scan(), [
+          'IMG_1: RAW/IMG_1.ARW -',
+          'IMG_1.ARW: IMG_1.ARW -',
+          'IMG_2: - JPG/IMG_2.JPG',
+          'IMG_2.JPG: - IMG_2.JPG',
+        ]);
+      });
+
+      test('the plain name goes to the same photo before and after sorting',
+          () async {
+        putAll(['A.NEF', 'A.DNG', 'A.JPG', 'A.jpeg', 'B.JPG']);
+        String raw(PhotoPair photo) => p.basename(photo.primary.path);
+        Future<Map<String, String>> plain() async => {
+              for (final photo in await scanPhotos(tmp))
+                if (photo.id == photo.stem) photo.id: raw(photo),
+            };
+        final before = await plain();
+        expect(before, {'A': 'A.DNG', 'B': 'B.JPG'});
+
+        final result = await sortPhotos(input: tmp, output: tmp);
+        expect(await plain(), before);
+
+        await undoSort(result);
+        expect(await plain(), before);
+      });
+
+      test('are unique even when a name looks like a path', () async {
+        putAll(['RAW/A.ARW', 'A.ARW', 'A.ARW.jpg']);
+
+        final ids = [for (final photo in await scanPhotos(tmp)) photo.id];
+
+        expect(ids.toSet(), hasLength(3));
+        expect(ids, containsAll(['A', 'A.ARW']));
+      });
+
+      test('photos are ordered by name, then by id', () async {
+        putAll(['B.ARW', 'A.ARW', 'RAW/A.ARW', 'RAW/A.DNG', 'C.JPG']);
+
+        expect(await scan(), [
+          'A: RAW/A.ARW -',
+          'A.ARW: A.ARW -',
+          'RAW/A.DNG: RAW/A.DNG -',
+          'B: B.ARW -',
+          'C: - C.JPG',
+        ]);
+      });
+    });
+
+    group('sidecars', () {
+      test('are found next to the photo', () async {
+        putAll(['A.ARW', 'A.JPG', 'A.xmp', 'A.ARW.xmp', 'A.JPG.xmp', 'B.xmp']);
+
+        expect(await scan(), ['A: A.ARW A.JPG +A.ARW.xmp +A.JPG.xmp +A.xmp']);
+      });
+
+      test('are found in the main folder for a photo that was sorted',
+          () async {
+        putAll(['RAW/A.ARW', 'JPG/A.JPG', 'a.xmp', 'A.JPG.xmp', 'RAW/A.ARW.xmp']);
+
+        expect(await scan(), [
+          'A: RAW/A.ARW JPG/A.JPG +A.JPG.xmp +RAW/A.ARW.xmp +a.xmp',
+        ]);
+      });
+
+      test('go to the photo beside them before one elsewhere', () async {
+        putAll(['A.ARW', 'A.xmp', 'RAW/A.ARW', 'RAW/A.xmp']);
+
+        expect(await scan(), [
+          'A: RAW/A.ARW - +RAW/A.xmp',
+          'A.ARW: A.ARW - +A.xmp',
+        ]);
+      });
+
+      test('belong to the file they name', () async {
+        putAll(['A.CR2', 'A.DNG', 'A.DNG.xmp', 'A.xmp', 'B.ARW', 'B.JPG.xmp']);
+
+        expect(await scan(), [
+          'A: A.CR2 - +A.xmp',
+          'A.DNG: A.DNG - +A.DNG.xmp +A.xmp',
+          'B: B.ARW -',
+        ]);
+      });
+    });
+
+    group('what is no photo', () {
+      test('macOS metadata files', () async {
+        putAll(['A.ARW', '._A.ARW', '._A.xmp', 'RAW/._B.ARW', 'JPG/._B.JPG']);
+
+        expect(await scan(), ['A: A.ARW -']);
+      });
+
+      test('folders and broken links; working links are photos', () async {
+        putAll(['A.ARW/notes.txt', 'elsewhere/B.ARW']);
+        final link = linkOrSkip(p.join(tmp.path, 'B.ARW'), 'elsewhere/B.ARW');
+        if (link == null) return;
+        Link(p.join(tmp.path, 'C.ARW')).createSync('gone');
+
+        expect(await scan(), ['B: B.ARW -']);
+      });
+    });
+
+    test('a file named RAW is not a folder of photos', () async {
+      putAll(['A.ARW', 'RAW']);
+
+      expect(await scan(), ['A: A.ARW -']);
+    });
+
+    test('a folder that cannot be read is an error', () async {
+      await expectLater(
+        scanPhotos(Directory(p.join(tmp.path, 'missing'))),
+        throwsA(isA<FileSystemException>()),
+      );
     });
   });
 }

@@ -4,6 +4,8 @@ import 'package:path/path.dart' as p;
 import 'package:photo_sorter/core/sorter.dart';
 import 'package:photo_sorter/core/models.dart';
 
+import 'file_helpers.dart';
+
 void main() {
   late Directory tmp;
 
@@ -245,6 +247,193 @@ void main() {
       // Should not throw, should skip
       final result = await sortPhotos(input: tmp, output: tmp);
       expect(result.skipped, greaterThanOrEqualTo(1));
+    });
+  });
+
+  group('sortPhotos — what a copy keeps', () {
+    test('the modified time', () async {
+      final out = tempFolder();
+      final taken = DateTime(2019, 5, 4, 12);
+      put(tmp, 'photo.arw').setLastModifiedSync(taken);
+
+      await sortPhotos(input: tmp, output: out);
+
+      final copy = File(p.join(out.path, 'RAW', 'photo.arw'));
+      expect(copy.lastModifiedSync(), taken);
+    });
+
+    test('a camera clock set before 1970 is no reason to fail', () async {
+      final out = tempFolder();
+      final photo = put(tmp, 'photo.arw', 'raw');
+      try {
+        photo.setLastModifiedSync(DateTime(1969, 5, 4));
+      } on FileSystemException {
+        return markTestSkipped('This drive can’t store such a date');
+      }
+
+      final result = await sortPhotos(input: tmp, output: out);
+
+      expect(result.failures, isEmpty);
+      expect(treeOf(out), {'RAW/photo.arw': 'raw'});
+    });
+  });
+
+  group('sortPhotos — files that are not photos', () {
+    test('links stay where they are', () async {
+      put(tmp, 'elsewhere/photo.arw', 'linked');
+      final link =
+          linkOrSkip(p.join(tmp.path, 'photo.arw'), 'elsewhere/photo.arw');
+      if (link == null) return;
+      put(tmp, 'other.arw', 'raw');
+
+      final result = await sortPhotos(input: tmp, output: tmp);
+
+      expect(result.total, 1);
+      expect(treeOf(tmp), {
+        'elsewhere/photo.arw': 'linked',
+        'photo.arw': '-> elsewhere/photo.arw',
+        'RAW/other.arw': 'raw',
+      });
+    });
+
+    test('macOS metadata files are not moved as photos', () async {
+      put(tmp, 'IMG_1.ARW', 'raw');
+      put(tmp, '._IMG_1.ARW', 'metadata');
+      put(tmp, '._IMG_1.xmp', 'metadata');
+
+      final result =
+          await sortPhotos(input: tmp, output: tmp, includeSidecars: true);
+
+      expect(result.total, 1);
+      expect(result.sidecarCount, 0);
+      expect(treeOf(tmp), {
+        'RAW/IMG_1.ARW': 'raw',
+        '._IMG_1.ARW': 'metadata',
+        '._IMG_1.xmp': 'metadata',
+      });
+    });
+  });
+
+  group('sortPhotos — sidecars', () {
+    setUp(() {
+      put(tmp, 'IMG_1.ARW');
+      put(tmp, 'IMG_1.JPG');
+      put(tmp, 'IMG_1.xmp');
+      put(tmp, 'IMG_1.ARW.xmp');
+      put(tmp, 'IMG_1.JPG.xmp');
+      put(tmp, 'IMG_2.jpg');
+      put(tmp, 'img_2.XMP');
+      put(tmp, 'IMG_3.xmp');
+      put(tmp, 'IMG_2.ARW.xmp');
+    });
+
+    test('go where the photo they belong to goes', () async {
+      final result =
+          await sortPhotos(input: tmp, output: tmp, includeSidecars: true);
+
+      expect(result.photoCount, 3);
+      expect(result.sidecarCount, 4);
+      expect(
+        treeOf(tmp).keys,
+        unorderedEquals([
+          'RAW/IMG_1.ARW',
+          'RAW/IMG_1.xmp',
+          'RAW/IMG_1.ARW.xmp',
+          'JPG/IMG_1.JPG',
+          'JPG/IMG_1.JPG.xmp',
+          'JPG/IMG_2.jpg',
+          'JPG/img_2.XMP',
+          // No photo of theirs is here.
+          'IMG_3.xmp',
+          'IMG_2.ARW.xmp',
+        ]),
+      );
+    });
+
+    test('stay when they are not wanted', () async {
+      final result = await sortPhotos(input: tmp, output: tmp);
+
+      expect(result.sidecarCount, 0);
+      expect(
+        treeOf(tmp).keys.where((name) => name.toLowerCase().endsWith('.xmp')),
+        unorderedEquals([
+          'IMG_1.xmp',
+          'IMG_1.ARW.xmp',
+          'IMG_1.JPG.xmp',
+          'img_2.XMP',
+          'IMG_3.xmp',
+          'IMG_2.ARW.xmp',
+        ]),
+      );
+    });
+
+    test('do not count as photos in the progress', () async {
+      final seen = <SortProgress>[];
+      await sortPhotos(
+        input: tmp,
+        output: tmp,
+        includeSidecars: true,
+        onProgress: seen.add,
+      );
+
+      expect(seen.map((s) => '${s.current}/${s.total} ${s.fileName}'), [
+        '1/3 IMG_1.ARW',
+        '2/3 IMG_1.JPG',
+        '3/3 IMG_2.jpg',
+      ]);
+    });
+
+    test('that changed at the destination are reported, not replaced',
+        () async {
+      final out = tempFolder();
+      Future<SortResult> copy() =>
+          sortPhotos(input: tmp, output: out, includeSidecars: true);
+      await copy();
+      put(out, 'RAW/IMG_1.xmp', 'edited there since');
+      final after = treeOf(out);
+
+      final again = await copy();
+
+      expect(again.alreadyThere, 3);
+      expect(again.failures.map((f) => p.basename(f.path)), ['IMG_1.xmp']);
+      expect(again.failures.single.reason, contains('edits'));
+      expect(treeOf(out), after);
+    });
+  });
+
+  group('sortPhotos — where it sorts', () {
+    test('a link to the folder is the same folder', () async {
+      put(tmp, 'photo.arw');
+      final link = linkOrSkip(p.join(tempFolder().path, 'link'), tmp.path);
+      if (link == null) return;
+
+      final result =
+          await sortPhotos(input: tmp, output: Directory(link.path));
+
+      expect(result.moved, isTrue);
+      expect(result.outputPath, link.path);
+      expect(treeOf(tmp).keys, ['RAW/photo.arw']);
+      expect((await undoSort(result)).restored, 1);
+      expect(treeOf(tmp).keys, ['photo.arw']);
+    });
+
+    test('sorting a RAW folder into its parent leaves the RAWs alone',
+        () async {
+      put(tmp, 'RAW/a.arw', 'raw');
+      put(tmp, 'RAW/a.jpg', 'jpg');
+
+      final result = await sortPhotos(
+        input: Directory(p.join(tmp.path, 'RAW')),
+        output: tmp,
+      );
+
+      expect(result.moved, isFalse);
+      expect(result.alreadyThere, 1);
+      expect(treeOf(tmp), {
+        'RAW/a.arw': 'raw',
+        'RAW/a.jpg': 'jpg',
+        'JPG/a.jpg': 'jpg',
+      });
     });
   });
 }

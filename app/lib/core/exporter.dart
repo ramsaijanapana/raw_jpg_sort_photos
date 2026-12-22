@@ -1,16 +1,24 @@
 import 'dart:io';
-import 'package:path/path.dart' as p;
 import 'cull_session.dart';
+import 'decision_keeper.dart';
 import 'models.dart';
+import 'photo_transfer.dart';
 
 /// Exports kept photos to [destination].
 ///
-/// For every [PhotoPair] whose stem is flagged [CullFlag.keep] in [session]:
+/// For every [PhotoPair] whose id is flagged [CullFlag.keep] in [session]:
 /// - Always copies [pair.raw] to [destination]
-/// - When [includeJpgs] is true and [pair.jpg] is non-null, copies the JPG too
+/// - Copies [pair.jpg] too when [includeJpgs] is true, or when it is all there
+///   is of the photo
+/// - Copies the XMP sidecars of these files when [includeSidecars] is true
 ///
-/// Overwrites existing files at the destination (matches Python shutil.copy2
-/// behavior). Returns an [ExportResult] with the count of files copied.
+/// Never overwrites. A photo that is already at the destination is not copied
+/// again, and one whose name is taken by a different photo gets a number, the
+/// same for all of its files.
+///
+/// Returns an [ExportResult] describing what happened, failures included: one
+/// file that cannot be read or written does not stop the others. Throws a
+/// [FileSystemException] when [destination] cannot be created or read.
 Future<ExportResult> exportKept({
   required Directory source,
   required Directory destination,
@@ -22,32 +30,68 @@ Future<ExportResult> exportKept({
   bool Function()? shouldCancel,
 }) async {
   await destination.create(recursive: true);
+  final folder = await DestinationFolder.open(destination.path);
+  final decisions = await DecisionKeeper.of(destination);
 
-  int copied = 0;
-
+  // Photos that share a JPG, such as a CR2 and the DNG made from it, go
+  // together: the JPG only once, and all of them under the same number.
+  final photos = <List<TransferFile>>[];
+  final byPath = <String, List<TransferFile>>{};
   for (final pair in pairs) {
     if (session.flagFor(pair.id) != CullFlag.keep) continue;
-
-    // Copy RAW file — skip silently if it no longer exists on disk.
-    final raw = pair.raw;
-    if (raw != null && await raw.exists()) {
-      final rawDest = File(p.join(destination.path, p.basename(raw.path)));
-      await raw.copy(rawDest.path);
-      copied++;
+    final files = TransferFile.withSidecars(
+      [
+        if (pair.raw case final raw?) TransferFile(raw, folder),
+        if (pair.jpg case final jpg? when includeJpgs || pair.raw == null)
+          TransferFile(jpg, folder),
+      ],
+      includeSidecars ? pair.sidecars : const [],
+    );
+    final others = files.map((file) => byPath[file.file.path]).nonNulls.toSet();
+    files.removeWhere((file) => byPath.containsKey(file.file.path));
+    // Unless they have the very same name, and need different numbers.
+    final names = {for (final file in files) file.name.toLowerCase()};
+    others.removeWhere(
+      (photo) => photo.any((file) => names.contains(file.name.toLowerCase())),
+    );
+    final List<TransferFile> photo;
+    if (others.isEmpty) {
+      photos.add(photo = files);
+    } else {
+      photo = others.first..addAll(files);
     }
-
-    // Copy JPG if requested and available — skip silently if missing.
-    if (includeJpgs && pair.jpg != null) {
-      if (await pair.jpg!.exists()) {
-        final jpgDest = File(p.join(destination.path, p.basename(pair.jpg!.path)));
-        await pair.jpg!.copy(jpgDest.path);
-        copied++;
-      }
+    for (final file in files) {
+      byPath[file.file.path] = photo;
     }
   }
 
+  final transfer = PhotoTransfer(
+    photos,
+    move: false,
+    onConflict: ConflictPolicy.keepBoth,
+    source: source,
+    destination: destination,
+    folders: [folder],
+  );
+  final total = byPath.length;
+  var current = 0;
+  await transfer.run(
+    beforeEach: (file) {
+      current++;
+      onProgress?.call(
+        SortProgress(current: current, total: total, fileName: file.name),
+      );
+    },
+    shouldCancel: shouldCancel,
+  );
+
   return ExportResult(
-    copied: copied,
+    copied: transfer.filesThat(TransferOutcome.arrived).length,
     outputPath: destination.path,
+    alreadyThere: transfer.filesThat(TransferOutcome.alreadyThere).length,
+    renamed: photos.where((files) => files.any((file) => file.renamed)).length,
+    failures: [...transfer.failures, ...await decisions.follow(const [])],
+    cancelled: transfer.cancelled,
+    stoppedReason: transfer.stoppedReason,
   );
 }
