@@ -1,11 +1,15 @@
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'constants.dart';
+import 'cull_session.dart';
 import 'decision_keeper.dart';
-import 'file_transfer.dart';
 import 'models.dart';
+import 'path_lock.dart';
 import 'photo_names.dart';
 import 'photo_transfer.dart';
+import 'scanner.dart';
+
+export 'undo_sort.dart';
 
 /// Sorts RAW and JPG files from [input] into [output]/RAW/ and [output]/JPG/.
 ///
@@ -15,11 +19,13 @@ import 'photo_transfer.dart';
 /// Nothing is ever overwritten. A photo that is at the destination already
 /// stays where it is, and [onConflict] decides about a different photo whose
 /// name is taken. All other files are left untouched, except that XMP sidecars
-/// come along with their photos when [includeSidecars] is set.
+/// come along with their photos when [includeSidecars] is set. When files are
+/// moved, that includes sidecars of photos that were moved without them before.
 ///
 /// Returns a [SortResult] describing what happened, failures included: one
 /// file that cannot be read or written does not stop the others. Throws a
-/// [FileSystemException] when the sort cannot start.
+/// [FileSystemException] when the sort cannot start. While something else
+/// brings files into the same folders, the sort waits for its turn.
 Future<SortResult> sortPhotos({
   required Directory input,
   required Directory output,
@@ -28,83 +34,104 @@ Future<SortResult> sortPhotos({
   bool includeSidecars = false,
   ConflictPolicy onConflict = ConflictPolicy.skip,
 }) async {
-  final contents = await _Contents.of(input);
   final inPlace = isSameFolder(input, output);
-  final total = contents.photoFiles.length;
-  if (total == 0) {
+  final root = inPlace ? input : output;
+  SortResult nothing({bool cancelled = false}) => SortResult(
+        rawCount: 0,
+        jpgCount: 0,
+        skipped: 0,
+        moved: inPlace,
+        outputPath: output.path,
+        cancelled: cancelled,
+      );
+  final lock = await PathLock.ofShoot(root, shouldCancel: shouldCancel);
+  if (lock == null) return nothing(cancelled: true);
+  try {
+    final contents = await _Contents.of(input, inPlace: inPlace);
+    final total = contents.photoFiles.length;
+    final lateEdits =
+        includeSidecars ? contents.lateEdits : const <_LateEdits>[];
+    if (total == 0 && lateEdits.isEmpty) return nothing();
+
+    await root.create(recursive: true);
+    final raws = await DestinationFolder.open(p.join(root.path, 'RAW'));
+    final jpgs = await DestinationFolder.open(p.join(root.path, 'JPG'));
+    final decisions = await DecisionKeeper.of(root);
+
+    final transfer = PhotoTransfer(
+      [
+        for (final photo in contents.photos)
+          TransferFile.withSidecars(
+            [
+              for (final file in photo.files)
+                TransferFile(file, isRaw(file.path) ? raws : jpgs),
+            ],
+            includeSidecars ? photo.sidecars : const [],
+          ),
+        for (final (:edits, :folder) in lateEdits)
+          [
+            if (folder == null)
+              TransferFile(edits, raws)
+                ..outcome = TransferOutcome.failed
+                ..problem = 'It’s not clear which photo these edits belong to'
+            else
+              TransferFile(edits, folder == 'RAW' ? raws : jpgs),
+          ],
+      ],
+      move: inPlace,
+      onConflict: onConflict,
+      source: input,
+      destination: root,
+      folders: [raws, jpgs],
+    );
+    var current = 0;
+    await transfer.run(
+      beforeEach: (file) {
+        if (file.isEdits) return;
+        current++;
+        onProgress?.call(
+          SortProgress(current: current, total: total, fileName: file.name),
+        );
+      },
+      shouldCancel: shouldCancel,
+    );
+
+    final arrived = transfer.filesThat(TransferOutcome.arrived).toList();
+    final photosArrived = arrived.where((file) => !file.isEdits);
+    final photosThere = transfer
+        .filesThat(TransferOutcome.alreadyThere)
+        .where((file) => !file.isEdits);
+    final conflicts = [
+      for (final file in transfer.filesThat(TransferOutcome.nameTaken))
+        file.file.path,
+    ];
+    final moves = [
+      if (inPlace)
+        for (final file in arrived)
+          FileMove(
+            from: file.file.path,
+            to: file.target!,
+            editsBefore: file.editsBefore,
+          ),
+    ];
     return SortResult(
-      rawCount: 0,
-      jpgCount: 0,
-      skipped: 0,
+      rawCount: photosArrived.where((file) => file.folder == raws).length,
+      jpgCount: photosArrived.where((file) => file.folder == jpgs).length,
+      skipped: photosThere.length + conflicts.length,
       moved: inPlace,
       outputPath: output.path,
+      cancelled: transfer.cancelled,
+      sidecarCount: arrived.length - photosArrived.length,
+      renamed: photosArrived.where((file) => file.renamed).length,
+      conflicts: conflicts,
+      failures: [...transfer.failures, ...await decisions.follow(moves)],
+      moves: moves,
+      total: total,
+      stoppedReason: transfer.stoppedReason,
     );
+  } finally {
+    lock.release();
   }
-
-  final root = inPlace ? input : output;
-  await root.create(recursive: true);
-  final raws = await DestinationFolder.open(p.join(root.path, 'RAW'));
-  final jpgs = await DestinationFolder.open(p.join(root.path, 'JPG'));
-  final decisions = await DecisionKeeper.of(root);
-
-  final transfer = PhotoTransfer(
-    [
-      for (final photo in contents.photos)
-        TransferFile.withSidecars(
-          [
-            for (final file in photo.files)
-              TransferFile(file, isRaw(file.path) ? raws : jpgs),
-          ],
-          includeSidecars ? photo.sidecars : const [],
-        ),
-    ],
-    move: inPlace,
-    onConflict: onConflict,
-    source: input,
-    destination: root,
-    folders: [raws, jpgs],
-  );
-  var current = 0;
-  await transfer.run(
-    beforeEach: (file) {
-      if (file.photo != null) return;
-      current++;
-      onProgress?.call(
-        SortProgress(current: current, total: total, fileName: file.name),
-      );
-    },
-    shouldCancel: shouldCancel,
-  );
-
-  final arrived = transfer.filesThat(TransferOutcome.arrived).toList();
-  final photosArrived = arrived.where((file) => file.photo == null);
-  final photosThere = transfer
-      .filesThat(TransferOutcome.alreadyThere)
-      .where((file) => file.photo == null);
-  final conflicts = [
-    for (final file in transfer.filesThat(TransferOutcome.nameTaken))
-      file.file.path,
-  ];
-  final moves = [
-    if (inPlace)
-      for (final file in arrived)
-        FileMove(from: file.file.path, to: file.target!),
-  ];
-  return SortResult(
-    rawCount: photosArrived.where((file) => file.folder == raws).length,
-    jpgCount: photosArrived.where((file) => file.folder == jpgs).length,
-    skipped: photosThere.length + conflicts.length,
-    moved: inPlace,
-    outputPath: output.path,
-    cancelled: transfer.cancelled,
-    sidecarCount: arrived.length - photosArrived.length,
-    renamed: photosArrived.where((file) => file.renamed).length,
-    conflicts: conflicts,
-    failures: [...transfer.failures, ...await decisions.follow(moves)],
-    moves: moves,
-    total: total,
-    stoppedReason: transfer.stoppedReason,
-  );
 }
 
 /// Works out what [sortPhotos] would do, without touching anything.
@@ -114,7 +141,8 @@ Future<SortPlan> planSort({
   required Directory input,
   required Directory output,
 }) async {
-  final contents = await _Contents.of(input);
+  final contents =
+      await _Contents.of(input, inPlace: isSameFolder(input, output));
   final raws = await DestinationFolder.open(p.join(output.path, 'RAW'));
   final jpgs = await DestinationFolder.open(p.join(output.path, 'JPG'));
 
@@ -124,7 +152,10 @@ Future<SortPlan> planSort({
     final folder = isRaw(file.path) ? raws : jpgs;
     if (await folder.occupantOf(p.basename(file.path)) != null) clashes++;
   }
-  final sidecars = contents.photos.expand((photo) => photo.sidecars);
+  final sidecars = [
+    for (final photo in contents.photos) ...photo.sidecars,
+    for (final (:edits, folder: _) in contents.lateEdits) edits,
+  ];
   final sizes =
       await Future.wait([...contents.photoFiles, ...sidecars].map(_sizeOf));
   return SortPlan(
@@ -144,75 +175,6 @@ Future<int> _sizeOf(File file) async {
   } on FileSystemException {
     // Deleted since the folder was listed. The sort will say so.
     return 0;
-  }
-}
-
-/// Puts every file that [result] moved back where it came from.
-///
-/// Never overwrites: a file whose original place has been taken since stays
-/// where it is and is reported in [UndoResult.failures].
-Future<UndoResult> undoSort(
-  SortResult result, {
-  void Function(SortProgress)? onProgress,
-}) async {
-  if (result.moves.isEmpty) return const UndoResult(restored: 0);
-  final folder = Directory(p.dirname(result.moves.first.from));
-  final decisions = await DecisionKeeper.of(folder);
-  final restored = <FileMove>[];
-  final failures = <FileFailure>[];
-  var folderGone = false;
-  for (final (index, move) in result.moves.reversed.indexed) {
-    if (!folderGone) {
-      onProgress?.call(
-        SortProgress(
-          current: index + 1,
-          total: result.moves.length,
-          fileName: p.basename(move.from),
-        ),
-      );
-    }
-    final problem = folderGone
-        ? 'The folder is gone. Its drive may have been disconnected'
-        : await _putBack(move);
-    if (problem == null) {
-      restored.add(FileMove(from: move.to, to: move.from));
-    } else {
-      failures.add(FileFailure(path: move.to, reason: problem));
-      folderGone = folderGone || !await folder.exists();
-    }
-  }
-
-  for (final name in const ['RAW', 'JPG']) {
-    await _removeIfEmpty(Directory(p.join(folder.path, name)));
-  }
-  return UndoResult(
-    restored: restored.length,
-    failures: [...failures, ...await decisions.follow(restored)],
-  );
-}
-
-/// Returns null, or why [move] could not be taken back.
-Future<String?> _putBack(FileMove move) async {
-  final file = File(move.to);
-  try {
-    final type = await FileSystemEntity.type(move.from, followLinks: false);
-    if (type != FileSystemEntityType.notFound) {
-      return 'Another file has taken its old place';
-    }
-    await moveFile(file, move.from);
-    return null;
-  } on FileSystemException catch (e) {
-    return explainFailure(file, e);
-  }
-}
-
-Future<void> _removeIfEmpty(Directory folder) async {
-  try {
-    // Deleting a link would remove the link, whatever is in the folder.
-    final type = await FileSystemEntity.type(folder.path, followLinks: false);
-    if (type == FileSystemEntityType.directory) await folder.delete();
-  } on FileSystemException {
-    // Not empty.
   }
 }
 
@@ -241,11 +203,19 @@ class _Photo {
   final sidecars = <File>[];
 }
 
+/// An XMP file whose photo was sorted without it.
+///
+/// It belongs into [folder], `RAW` or `JPG`. Null when it can be of more than
+/// one photo.
+typedef _LateEdits = ({File edits, String? folder});
+
 /// What a sort finds in the folder it is given.
 class _Contents {
-  _Contents._(this.photos, this.otherCount);
+  _Contents._(this.photos, this.lateEdits, this.otherCount);
 
-  static Future<_Contents> of(Directory folder) async {
+  /// Lists [folder]. When the sort is [inPlace], its photos go into `RAW/` and
+  /// `JPG/` inside of it, and some may be there already.
+  static Future<_Contents> of(Directory folder, {required bool inPlace}) async {
     final byStem = <String, List<File>>{};
     var others = 0;
     final entities = await folder.list(followLinks: false).toList()
@@ -254,27 +224,81 @@ class _Contents {
       final name = p.basename(entity.path);
       if (entity is File && (isPhoto(name) || isSidecar(name))) {
         (byStem[stemOf(name)] ??= []).add(entity);
-      } else if (!await _isFolder(entity) && !_isHidden(name)) {
+      } else if (!_isHidden(name) &&
+          !isCullSessionFile(name) &&
+          !await _isFolder(entity)) {
         others++;
       }
     }
 
     final photos = <_Photo>[];
+    // The XMP files without a RAW next to them, and the photo they fit if any.
+    final loose = <File, _Photo?>{};
     for (final files in _joinIgnoringCase(byStem)) {
       final photo = _Photo()..files.addAll(files.where((f) => isPhoto(f.path)));
+      if (photo.files.isNotEmpty) photos.add(photo);
       for (final sidecar in files.where((file) => isSidecar(file.path))) {
-        if (photo.files.any((file) => isSidecarOf(sidecar.path, file.path))) {
+        final fitting =
+            photo.files.where((file) => isSidecarOf(sidecar.path, file.path));
+        if (fitting.any((file) => isRaw(file.path))) {
           photo.sidecars.add(sidecar);
-        } else if (!_isHidden(p.basename(sidecar.path))) {
-          others++;
+        } else {
+          loose[sidecar] = fitting.isEmpty ? null : photo;
         }
       }
-      if (photo.files.isNotEmpty) photos.add(photo);
     }
-    return _Contents._(photos, others);
+
+    final late = inPlace && loose.isNotEmpty
+        ? await _sortedWithoutEdits(folder)
+        : const <String, String?>{};
+    final lateEdits = <_LateEdits>[];
+    loose.forEach((sidecar, photo) {
+      if (late.containsKey(sidecar.path)) {
+        lateEdits.add((edits: sidecar, folder: late[sidecar.path]));
+      } else if (photo != null) {
+        photo.sidecars.add(sidecar);
+      } else if (!_isHidden(p.basename(sidecar.path))) {
+        others++;
+      }
+    });
+    return _Contents._(photos, lateEdits, others);
+  }
+
+  /// Finds the photos in `RAW/` and `JPG/` whose edits are still in [folder],
+  /// the way the review finds them.
+  ///
+  /// Returns the [_LateEdits.folder] of every such XMP file by its path.
+  static Future<Map<String, String?>> _sortedWithoutEdits(
+    Directory folder,
+  ) async {
+    final photos = await scanPhotos(folder);
+    bool isSorted(File file) => !p.equals(p.dirname(file.path), folder.path);
+    // Next to an IMG_1 (1), an IMG_1 may just as well not be the photo that
+    // had this name when the edits were made.
+    final uncertain = {
+      for (final photo in photos)
+        if (isSorted(photo.primary))
+          ?numberIn(photo.stem.toLowerCase())?.stem,
+    };
+    return {
+      for (final photo in photos)
+        for (final sidecar in photo.sidecars)
+          // The RAW, when both files of the photo fit.
+          if ([photo.raw, photo.jpg]
+                  .nonNulls
+                  .where((file) => isSidecarOf(sidecar.path, file.path))
+                  .firstOrNull
+              case final file? when isSorted(file))
+            sidecar.path: uncertain.contains(photo.stem.toLowerCase())
+                ? null
+                : p.basename(p.dirname(file.path)),
+    };
   }
 
   final List<_Photo> photos;
+
+  /// Only when the sort is in place.
+  final List<_LateEdits> lateEdits;
 
   /// Files that stay where they are.
   final int otherCount;

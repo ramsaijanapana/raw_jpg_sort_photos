@@ -3,9 +3,11 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:photo_sorter/core/constants.dart';
 import 'package:photo_sorter/core/cull_session.dart';
 import 'package:photo_sorter/core/exporter.dart';
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/core/photo_names.dart';
 import 'package:photo_sorter/core/scanner.dart';
 import 'package:photo_sorter/core/sorter.dart';
 
@@ -30,6 +32,19 @@ void main() {
 /// Content by path relative to a folder, with `/` between the parts.
 typedef Files = Map<String, String>;
 
+/// Paths relative to the shoot.
+typedef Move = ({String from, String to});
+
+/// An XMP file, by its path in the shoot, with the files of its photos.
+///
+/// Where names differ in nothing but case, whose edits they are is not clear.
+typedef Edits = ({
+  String path,
+  String content,
+  Set<String> photos,
+  bool isClear,
+});
+
 class _Story {
   _Story(int seed) : random = Random(seed);
 
@@ -49,6 +64,9 @@ class _Story {
   SortResult? lastSort;
   Files? beforeLastSort;
 
+  /// All of the same length, so that size never tells them apart.
+  String newContent() => 'content ${(contents++).toString().padLeft(6, '0')}';
+
   bool chance(double probability) => random.nextDouble() < probability;
   T oneOf<T>(List<T> options) => options[random.nextInt(options.length)];
 
@@ -64,6 +82,7 @@ class _Story {
       final next = oneOf([
         importPhotos,
         deletePhotos,
+        edit,
         decide,
         sortInPlace,
         sortInPlace,
@@ -71,6 +90,7 @@ class _Story {
         copy,
         copy,
         export,
+        twoAtOnce,
       ]);
       try {
         await next();
@@ -113,8 +133,7 @@ class _Story {
           path,
           known.isNotEmpty && chance(0.3)
               ? oneOf(known)
-              // All of the same length, so that size never tells them apart.
-              : 'content ${(contents++).toString().padLeft(6, '0')}',
+              : newContent(),
         );
       }
     }
@@ -137,6 +156,18 @@ class _Story {
     chapters.add('delete: ${filesIn(shoot)}, other: ${filesIn(other)}');
   }
 
+  /// An editor saves its edits next to the photos, wherever these are by now.
+  Future<void> edit() async {
+    beforeLastSort = null;
+    for (final photo in await scanPhotos(shoot)) {
+      final path = photo.primary.path;
+      if (chance(0.6) || FileSystemEntity.isLinkSync(path)) continue;
+      final name = chance(0.3) ? path : p.withoutExtension(path);
+      File('$name.xmp').writeAsStringSync(newContent());
+    }
+    chapters.add('edit: ${filesIn(shoot)}');
+  }
+
   Future<void> decide() async {
     final session = await CullSession.load(shoot);
     for (final photo in await scanPhotos(shoot)) {
@@ -151,11 +182,14 @@ class _Story {
   Future<void> sortInPlace() async {
     final before = filesIn(shoot);
     final decisions = await decisionsByPath();
-    final deleted = <String, String>{};
+    final edits = await findEdits();
 
-    final (:policy, :sidecars, :result) = await sort(shoot, deleted);
+    final (:policy, :sidecars, :result, :deleted, :brought) =
+        await sort(shoot, shoot);
 
-    before.removeWhere((name, _) => deleted.containsKey(name));
+    before
+      ..removeWhere((name, _) => deleted.containsKey(name))
+      ..addAll(brought);
     expect(result.moved, isTrue);
     final moves = [
       for (final move in result.moves)
@@ -165,15 +199,20 @@ class _Story {
     expect(after, moved(before, moves));
     expect(result.photoCount + result.sidecarCount, moves.length);
     checkNumbers(moves);
+    checkTogether(result.failures, [for (final move in result.moves) move.from]);
     checkAccounts(result, before, after, deleted);
     if (policy == ConflictPolicy.keepBoth) expect(result.conflicts, isEmpty);
     if (!sidecars) expect(result.sidecarCount, 0);
     await checkDecisions(decisions, moves);
+    if (sidecars) {
+      final excused = {...failedIn(result.failures), ...deleted.keys};
+      await checkEdits(edits, moves, excused: excused);
+    }
     if (result.canUndo) {
       lastSort = result;
       beforeLastSort = before;
     }
-    if (deleted.isNotEmpty) beforeLastSort = null;
+    if (deleted.isNotEmpty || brought.isNotEmpty) beforeLastSort = null;
   }
 
   Future<void> undo() async {
@@ -182,20 +221,57 @@ class _Story {
     lastSort = null;
     final before = filesIn(shoot);
     final decisions = await decisionsByPath();
+    final edits = await findEdits();
 
-    final result = await undoSort(sort);
+    final (:brought, :visit) = visitor(
+      shoot,
+      [for (final move in sort.moves) relative(shoot, move.from)],
+      moving: true,
+    );
+    final result = await undoSort(sort, onProgress: (_) => visit());
 
-    chapters.add('undo: $result, ${result.failures}');
-    final failed = {for (final failure in result.failures) failure.path};
+    chapters.add(
+      'undo: $result, ${result.failures}, brought meanwhile: $brought',
+    );
+    if (brought.isNotEmpty) beforeLastSort = null;
+    before.addAll(brought);
+    final failed = failedIn(result.failures);
     final moves = [
       for (final move in sort.moves.reversed)
-        if (!failed.contains(move.to))
-          (from: relative(shoot, move.to), to: relative(shoot, move.from)),
+        if (relative(shoot, move.to) case final from
+            when !failed.contains(from))
+          (from: from, to: relative(shoot, move.from)),
     ];
-    final after = filesIn(shoot);
-    expect(after, moved(before, moves));
     expect(result.restored, moves.length);
+    checkTogether(result.failures, [for (final move in moves) move.from]);
+    final after = filesIn(shoot);
+    final newEdits = [
+      for (final path in before.keys)
+        if (!after.containsKey(path) && !moves.any((m) => m.from == path))
+          alongWith(moves, edits.firstWhere((edits) => edits.path == path)),
+    ];
+    expect(result.sidecarCount, newEdits.length);
+    moves.addAll(newEdits);
+    expect(after, moved(before, moves));
     await checkDecisions(decisions, moves);
+    await checkEdits(
+      edits,
+      moves,
+      excused: {
+        ...failed,
+        for (final move in sort.moves) ...[
+          // Whatever the sort moved goes back to where it was.
+          relative(shoot, move.to),
+          // What was there before stays.
+          for (final path in move.editsBefore.keys) relative(shoot, path),
+        ],
+        // So does what the sort had left behind, or what lies elsewhere.
+        for (final (:path, content: _, :photos, isClear: _) in edits)
+          if (p.dirname(path) == '.' ||
+              p.dirname(path) != p.dirname(photos.first))
+            path,
+      },
+    );
     if (beforeLastSort case final expected?) {
       expect(result.failures, isEmpty);
       expect(after, expected);
@@ -203,29 +279,54 @@ class _Story {
     beforeLastSort = null;
   }
 
+  /// The folders that a sort made in the shoot, if any.
+  List<Directory> get sorted => [
+        for (final name in ['RAW', 'JPG'])
+          if (exists(shoot, name)) folder(name),
+      ];
+
+  Directory folder(String name) => Directory(p.join(shoot.path, name));
+
   Future<void> copy() async {
-    final source = filesIn(shoot);
-    final before = filesIn(other);
-    final deleted = <String, String>{};
+    final input = oneOf([shoot, shoot, shoot, ...sorted]);
+    final output = oneOf([
+      other,
+      other,
+      other,
+      // One of the folders can also be inside the other.
+      if (input == shoot) ...[folder('copies'), ...sorted] else shoot,
+    ]);
+    final originals = filesIn(shoot);
+    final source = filesIn(input);
+    final before = filesIn(output);
+    final decisions = await decisionsByPath();
 
-    final (:policy, sidecars: _, :result) = await sort(other, deleted);
+    final (:policy, sidecars: _, :result, :deleted, :brought) =
+        await sort(input, output);
 
-    if (deleted.isNotEmpty) beforeLastSort = null;
-    source.removeWhere((name, _) => deleted.containsKey(name));
+    if (deleted.isNotEmpty || output != other) beforeLastSort = null;
+    before.addAll(brought);
+    for (final name in deleted.keys) {
+      final path = p.join(input.path, name);
+      source.remove(name);
+      before.remove(relative(output, path));
+      originals.remove(relative(shoot, path));
+    }
     expect(result.moved, isFalse);
     expect(result.moves, isEmpty);
-    expect(filesIn(shoot), source, reason: 'copying leaves the originals');
-    final after = filesIn(other);
+    checkUntouched(originals);
+    if (deleted.isEmpty) await checkDecisions(decisions, const []);
+    final after = filesIn(output);
     final copied = result.photoCount + result.sidecarCount;
     checkAdded(before, after, copied, source.values);
     checkAccounts(result, source, after, deleted);
     if (policy == ConflictPolicy.keepBoth) expect(result.conflicts, isEmpty);
 
     // Without the files that are gone, the others may no longer be one photo.
-    if (result.cancelled || deleted.isNotEmpty) return;
+    if (result.cancelled || deleted.isNotEmpty || brought.isNotEmpty) return;
     final again = await sortPhotos(
-      input: shoot,
-      output: other,
+      input: input,
+      output: output,
       onConflict: policy,
       includeSidecars: true,
     );
@@ -237,10 +338,14 @@ class _Story {
     final destination = oneOf([
       other,
       other,
+      other,
       shoot,
-      Directory(p.join(shoot.path, 'JPG')),
+      folder('RAW'),
+      folder('JPG'),
+      folder('best'),
     ]);
     final photos = await scanPhotos(shoot);
+    final decisions = await decisionsByPath();
     final kept = [
       for (final photo in photos)
         if (chance(0.6)) photo,
@@ -249,6 +354,11 @@ class _Story {
     final sidecars = chance(0.5);
     final source = filesIn(shoot);
     final before = filesIn(destination);
+    final (:brought, :visit) = visitor(
+      destination,
+      [for (final name in source.keys) p.basename(name)],
+      moving: false,
+    );
     Future<ExportResult> export({bool Function()? shouldCancel}) => exportKept(
           source: shoot,
           destination: destination,
@@ -258,6 +368,7 @@ class _Story {
           }),
           includeJpgs: includeJpgs,
           includeSidecars: sidecars,
+          onProgress: (_) => visit(),
           shouldCancel: shouldCancel,
         );
 
@@ -266,15 +377,20 @@ class _Story {
     final result = await export(shouldCancel: () => checks++ >= stopAfter);
 
     final name = p.basename(destination.path);
-    chapters.add('export ${kept.map((photo) => photo.id)} to $name: $result');
+    chapters.add(
+      'export ${kept.map((photo) => photo.id)} to $name: $result, '
+      '${result.failures}, brought meanwhile: $brought',
+    );
+    before.addAll(brought);
     final after = filesIn(destination);
     checkAdded(before, after, result.copied, [
       ...source.values,
       // A photo that is shown through a link arrives as a real file.
       'linked',
     ]);
-    if (destination == other) expect(filesIn(shoot), source);
-    if (result.cancelled) return;
+    checkUntouched(source);
+    await checkDecisions(decisions, const []);
+    if (result.cancelled || brought.isNotEmpty) return;
     // Only edits can be in the way: photos always find a place.
     expect(
       result.failures.map((failure) => p.extension(failure.path)),
@@ -297,46 +413,152 @@ class _Story {
     }
     await export();
     Files photosOf(Files files) =>
-        Map.of(files)..removeWhere((name, _) => p.extension(name) == '.xmp');
+        Map.of(files)..removeWhere((name, _) => isEdits(name));
     expect(photosOf(filesIn(destination)), photosOf(after));
   }
 
-  Future<({ConflictPolicy policy, bool sidecars, SortResult result})> sort(
-    Directory output,
-    Files deleted,
-  ) async {
+  /// Two windows are at work. Which of them gets to a photo first is up to
+  /// chance, so all there is to say is that nothing is lost or made up.
+  Future<void> twoAtOnce() async {
+    beforeLastSort = null;
+    final undoable = lastSort;
+    lastSort = null;
+    final photos = await scanPhotos(shoot);
+    final session = CullSession({
+      for (final photo in photos)
+        if (chance(0.5)) photo.id: CullFlag.keep,
+    });
+    Future<void> sort(Directory input, Directory output) async {
+      final result = await sortPhotos(
+        input: input,
+        output: output,
+        onConflict: ConflictPolicy.keepBoth,
+        includeSidecars: true,
+      );
+      if (result.canUndo) lastSort = result;
+    }
+
+    Future<void> export(Directory destination) => exportKept(
+          source: shoot,
+          destination: destination,
+          pairs: photos,
+          session: session,
+          includeJpgs: true,
+          includeSidecars: true,
+        );
+
+    final jobs = {
+      'sort the shoot': () => sort(shoot, shoot),
+      'copy the shoot': () => sort(shoot, other),
+      'copy the other folder into it': () => sort(other, shoot),
+      'export into it': () => export(shoot),
+      'export into its RAW/': () => export(folder('RAW')),
+      'export': () => export(other),
+      if (undoable != null) 'undo': () => undoSort(undoable),
+    };
+    final both = [for (var i = 0; i < 2; i++) oneOf([...jobs.keys])];
+    chapters.add('at once: ${both.join(' and ')}');
+    Files everything() => {
+          for (final MapEntry(key: name, :value) in filesIn(other).entries)
+            '../$name': value,
+          ...filesIn(shoot),
+        };
+    final before = everything().values.toList();
+
+    await Future.wait([for (final name in both) jobs[name]!()]);
+
+    final after = everything().values.toList();
+    expect(after, containsAll(before));
+    expect(after.toSet().difference(before.toSet()), isEmpty);
+  }
+
+  Future<
+      ({
+        ConflictPolicy policy,
+        bool sidecars,
+        SortResult result,
+        Files deleted,
+        Files brought,
+      })> sort(Directory input, Directory output) async {
     final policy = oneOf(ConflictPolicy.values);
     final sidecars = chance(0.7);
     final stopAfter = chance(0.2) ? random.nextInt(4) : 1 << 20;
-    final withAccidents = chance(0.2);
+    // Unless that would take away what is there already.
+    final withAccidents = chance(0.2) && (output != shoot || input == shoot);
+    final deleted = <String, String>{};
+    final (:brought, :visit) = visitor(
+      output,
+      [
+        for (final name in filesIn(input).keys)
+          if (!name.contains('/'))
+            isRaw(name) || isEdits(name) ? 'RAW/$name' : 'JPG/$name',
+      ],
+      moving: input == output,
+    );
     var checks = 0;
     final result = await sortPhotos(
-      input: shoot,
+      input: input,
       output: output,
       onConflict: policy,
       includeSidecars: sidecars,
       shouldCancel: () => checks++ >= stopAfter,
       onProgress: (progress) {
+        visit();
         if (!withAccidents || !chance(0.2)) return;
         // Someone else tidies up in the meantime.
-        final file = File(p.join(shoot.path, progress.fileName));
+        final file = File(p.join(input.path, progress.fileName));
         deleted[progress.fileName] = file.readAsStringSync();
         file.deleteSync();
       },
     );
     chapters.add(
-      'sort${output == shoot ? '' : ' to other'}, ${policy.name}: $result, '
+      'sort ${nameOf(input)} into ${nameOf(output)}, ${policy.name}: $result, '
       '${result.failures}, ${result.moves}, deleted meanwhile: '
-      '${deleted.keys}',
+      '${deleted.keys}, brought meanwhile: $brought',
     );
-    return (policy: policy, sidecars: sidecars, result: result);
+    return (
+      policy: policy,
+      sidecars: sidecars,
+      result: result,
+      deleted: deleted,
+      brought: brought,
+    );
+  }
+
+  /// Another program that brings files into [folder] while the app is at work,
+  /// under [names] that this is about to use. It replaces nothing.
+  ///
+  /// It can come at any time while photos are [moving]. Copies get their names
+  /// in the background, so there it comes at the start, when the app has just
+  /// looked which names are free. Nothing can be done about a name that is
+  /// taken in the very moment in which a photo gets it.
+  ({Files brought, void Function() visit}) visitor(
+    Directory folder,
+    List<String> names, {
+    required bool moving,
+  }) {
+    // Not a file called RAW, for the link of that name.
+    final files = names.where((name) => p.extension(name).isNotEmpty).toList();
+    var isThere = files.isNotEmpty && chance(0.3);
+    final brought = <String, String>{};
+    return (
+      brought: brought,
+      visit: () {
+        if (!isThere) return;
+        isThere = moving;
+        for (final name in moving ? [oneOf(files)] : files) {
+          if (chance(0.6) || exists(folder, name)) continue;
+          put(folder, name, brought[name] = newContent());
+        }
+      },
+    );
   }
 
   // ---- Checks --------------------------------------------------------------
 
   /// What is left of [files] and where, after [moves]. Fails when one of them
   /// ends where something else is.
-  Files moved(Files files, List<({String from, String to})> moves) {
+  Files moved(Files files, List<Move> moves) {
     final result = Map.of(files);
     for (final (:from, :to) in moves) {
       expect(result, isNot(contains(to)), reason: '$from replaced $to');
@@ -346,8 +568,8 @@ class _Story {
     return result;
   }
 
-  /// Files with the same name but for the extension have to stay together.
-  void checkNumbers(List<({String from, String to})> moves) {
+  /// Photo files with the same name but for the extension stay together.
+  void checkNumbers(List<Move> moves) {
     final numbers = <String, Set<String>>{};
     for (final (:from, :to) in moves) {
       final name = p.basename(to);
@@ -357,12 +579,29 @@ class _Story {
           if (name.replaceRange(match.start, match.end, '') == from) match[0]!,
       ];
       expect(number, isNotEmpty, reason: '$from became $to');
+      if (isEdits(from)) continue;
       (numbers[from.split('.').first] ??= {}).add(number.first);
     }
     numbers.forEach((stem, used) {
       expect(used, hasLength(1), reason: 'the files of $stem were torn apart');
     });
   }
+
+  /// When another program has taken the name of a file, all files of that photo
+  /// stay. Otherwise the two would look like one photo.
+  void checkTogether(List<FileFailure> failures, List<String> moved) {
+    final displaced = {
+      for (final FileFailure(:path, :reason) in failures)
+        if (!isEdits(path) && reason.contains(isTakenReason)) stemOf(path),
+    };
+    expect(
+      moved.where((path) => !isEdits(path) && displaced.contains(stemOf(path))),
+      isEmpty,
+    );
+  }
+
+  static final isTakenReason =
+      RegExp('another file has taken', caseSensitive: false);
 
   /// Every photo that was to be sorted is either there now, or the result says
   /// why it is not.
@@ -373,11 +612,13 @@ class _Story {
     Files deleted,
   ) {
     expect(result.stoppedReason, isNull);
-    final failed = {for (final f in result.failures) p.basename(f.path)};
-    expect(
-      failed.where((name) => p.extension(name) != '.xmp'),
-      everyElement(isIn(deleted.keys)),
-    );
+    final failed = {
+      for (final f in result.failures) p.basename(f.path): f.reason,
+    };
+    failed.forEach((name, reason) {
+      if (isEdits(name) || deleted.containsKey(name)) return;
+      expect(reason, matches(isTakenReason), reason: name);
+    });
     if (result.cancelled) return;
     final photos = {
       for (final MapEntry(:key, :value) in source.entries)
@@ -391,9 +632,8 @@ class _Story {
     expect(photos, hasLength(result.total));
     final conflicts = {for (final path in result.conflicts) p.basename(path)};
     photos.forEach((name, content) {
-      if (failed.contains(name) || conflicts.contains(name)) return;
-      final isRaw = const {'.ARW', '.CR2'}.contains(p.extension(name));
-      final folder = isRaw ? 'RAW/' : 'JPG/';
+      if (failed.containsKey(name) || conflicts.contains(name)) return;
+      final folder = isRaw(name) ? 'RAW/' : 'JPG/';
       expect(
         [
           for (final MapEntry(:key, :value) in after.entries)
@@ -433,7 +673,7 @@ class _Story {
   /// Every photo has the decision that it had before [moves].
   Future<void> checkDecisions(
     Map<String, CullFlag> before,
-    List<({String from, String to})> moves,
+    List<Move> moves,
   ) async {
     final after = await decisionsByPath();
     final paths = {for (final (:from, :to) in moves) from: to};
@@ -446,7 +686,94 @@ class _Story {
     });
   }
 
+  /// Every XMP file with the photos that it holds edits of.
+  Future<List<Edits>> findEdits() async {
+    final photosOf = <String, List<PhotoPair>>{};
+    for (final photo in await scanPhotos(shoot)) {
+      for (final sidecar in photo.sidecars) {
+        (photosOf[sidecar.path] ??= []).add(photo);
+      }
+    }
+    final spellings = <String, Set<String>>{};
+    for (final path in filesIn(shoot).keys) {
+      final stem = stemOf(path);
+      (spellings[stem.toLowerCase()] ??= {}).add(stem);
+    }
+    return [
+      for (final MapEntry(key: path, value: photos) in photosOf.entries)
+        (
+          path: relative(shoot, path),
+          content: File(path).readAsStringSync(),
+          photos: {
+            // The files that it names come first.
+            for (final isNamed in [true, false])
+              for (final photo in photos)
+                for (final file in [photo.raw, photo.jpg].nonNulls)
+                  if (isSidecarOf(path, file.path) == isNamed)
+                    relative(shoot, file.path),
+          },
+          isClear: spellings[stemOf(path).toLowerCase()]!.length == 1,
+        ),
+    ];
+  }
+
+  /// The way of edits that nobody moved before, next to one of the [moves].
+  Move alongWith(List<Move> moves, Edits edits) {
+    final photo = edits.photos
+        .expand((file) => moves.where((move) => move.from == file))
+        .first;
+    final (from, to) = (stemOf(photo.from), stemOf(photo.to));
+    final name = p.basename(edits.path);
+    return (
+      from: edits.path,
+      to: from == to ? name : '$to${name.substring(from.length)}',
+    );
+  }
+
+  /// Every photo still has the edits that it had [before] the [moves], but for
+  /// the [excused] ones.
+  Future<void> checkEdits(
+    List<Edits> before,
+    List<Move> moves, {
+    required Set<String> excused,
+  }) async {
+    final after = await findEdits();
+    final paths = {for (final (:from, :to) in moves) from: to};
+    for (final edits in before) {
+      if (!edits.isClear || excused.contains(edits.path)) continue;
+      if (excused.contains(edits.photos.first)) continue;
+      final photos = {for (final path in edits.photos) paths[path] ?? path};
+      bool isNextTo(String edits, String photo) =>
+          p.dirname(edits) == p.dirname(photo) && isSidecarOf(edits, photo);
+      expect(
+        [
+          for (final (:path, :content, photos: others, isClear: _) in after)
+            if (photos.any((it) => others.contains(it) || isNextTo(path, it)))
+              content,
+        ],
+        contains(edits.content),
+        reason: 'the edits ${edits.path} of ${edits.photos}',
+      );
+    }
+  }
+
+  /// All of [files], and what else may be there by now, is in the shoot.
+  void checkUntouched(Files files) {
+    final now = filesIn(shoot);
+    files.forEach((name, content) {
+      expect(now[name], content, reason: '$name was only to be copied');
+    });
+  }
+
+  Set<String> failedIn(List<FileFailure> failures) =>
+      {for (final failure in failures) relative(shoot, failure.path)};
+
   // ---- Files ---------------------------------------------------------------
+
+  bool isEdits(String name) => p.extension(name) == '.xmp';
+
+  String nameOf(Directory folder) =>
+      folder == other ? 'other' : relative(shoot, folder.path);
 
   Files filesIn(Directory folder) {
     if (!folder.existsSync()) return {};

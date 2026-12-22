@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:photo_sorter/core/cull_session.dart';
+import 'package:photo_sorter/core/file_transfer.dart';
 import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/core/sorter.dart';
 
@@ -57,6 +59,23 @@ void main() {
     expect(result.otherCount, 1);
   });
 
+  test('files that the app made are not mentioned', () async {
+    put(shoot, 'IMG_1.ARW');
+    // Damaged twice, which leaves the decisions and both damaged files.
+    for (final damaged in ['{"IMG_1":"keep","IMG_2":"sk', '{"IMG_1":"ke']) {
+      put(shoot, cullSessionFileName, damaged);
+      expect((await CullSession.load(shoot)).loadIssue, isNotNull);
+    }
+    put(shoot, p.basename(temporaryPath(shoot.path)));
+    expect(treeOf(shoot), hasLength(5));
+    expect((await plan()).otherCount, 0);
+
+    put(shoot, 'cull_session.json.bak', 'made by the person');
+    put(shoot, 'my cull_session.json', 'so is this');
+    put(shoot, 'cull_session.damaged (1).txt', 'and this');
+    expect((await plan()).otherCount, 3);
+  });
+
   test('photos that are already sorted are counted apart', () async {
     put(shoot, 'RAW/IMG_1.ARW');
     put(shoot, 'RAW/._IMG_1.ARW');
@@ -107,12 +126,36 @@ void main() {
     );
   });
 
+  test('edits whose photo is sorted already belong to the sort', () async {
+    put(shoot, 'IMG_1.ARW', '1');
+    put(shoot, 'IMG_1.xmp', '22');
+    put(shoot, 'RAW/IMG_2.ARW');
+    put(shoot, 'IMG_2.xmp', '333');
+    put(shoot, 'JPG/IMG_3.JPG');
+    put(shoot, 'IMG_3.JPG.xmp', '4444');
+    put(shoot, 'IMG_4.xmp', 'no photo of its own');
+
+    final inPlace = await plan();
+    expect(inPlace.photoCount, 1);
+    expect(inPlace.sidecarCount, 3);
+    expect(inPlace.totalBytes, 1 + 2 + 3 + 4);
+    expect(inPlace.otherCount, 1);
+
+    // Copying does not touch photos that were sorted before, or their edits.
+    final elsewhere = await plan(tempFolder());
+    expect(elsewhere.sidecarCount, 1);
+    expect(elsewhere.totalBytes, 1 + 2);
+    expect(elsewhere.otherCount, 3);
+  });
+
   test('describes what the sort then does', () async {
     for (var i = 1; i <= 5; i++) {
       put(shoot, 'IMG_$i.ARW');
       put(shoot, 'IMG_$i.JPG');
       put(shoot, 'IMG_$i.xmp');
     }
+    put(shoot, 'RAW/IMG_6.ARW');
+    put(shoot, 'IMG_6.xmp');
     final expected = await plan();
 
     final result =
@@ -122,6 +165,9 @@ void main() {
     expect(result.jpgCount, expected.jpgCount);
     expect(result.sidecarCount, expected.sidecarCount);
     expect(result.total, expected.photoCount);
-    expect((await plan()).alreadySorted, expected.photoCount);
+    final after = await plan();
+    expect(after.alreadySorted, expected.photoCount + 1);
+    expect(after.sidecarCount, 0);
+    expect(after.otherCount, 0);
   });
 }

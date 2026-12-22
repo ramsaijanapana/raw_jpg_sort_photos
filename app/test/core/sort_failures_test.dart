@@ -101,6 +101,39 @@ void main() {
       expect(treeOf(shoot).keys, unorderedEquals(['A.ARW', 'RAW/B.ARW']));
     });
 
+    test('a photo whose new folder has just gone stays, in plain words',
+        () async {
+      for (var i = 1; i <= 4; i++) {
+        put(shoot, 'IMG_$i.ARW');
+      }
+
+      final result = await sortPhotos(
+        input: shoot,
+        output: shoot,
+        onProgress: (progress) {
+          if (progress.current == 3) {
+            Directory(p.join(shoot.path, 'RAW'))
+                .renameSync(p.join(shoot.path, 'mine now'));
+          }
+        },
+      );
+
+      expect(result.rawCount, 2);
+      expect(
+        result.failures.map((f) => f.reason),
+        everyElement('The folder it belongs in is no longer there'),
+      );
+      expect(
+        treeOf(shoot).keys,
+        unorderedEquals([
+          'mine now/IMG_1.ARW',
+          'mine now/IMG_2.ARW',
+          'IMG_3.ARW',
+          'IMG_4.ARW',
+        ]),
+      );
+    });
+
     test('a RAW that cannot come along keeps its edits', () async {
       final out = tempFolder();
       put(shoot, 'A.ARW');
@@ -233,6 +266,25 @@ void main() {
         'RAW': '-> ${other.path}',
       });
       expect(fileAt(shoot, 'A.ARW').lastModifiedSync(), taken);
+    });
+
+    test('a locked photo is copied, and the reason says why it is still here',
+        () async {
+      final other = folderOnOtherDrive();
+      if (other == null) return markTestSkipped('Needs a second drive');
+      final locked = put(shoot, 'A.ARW', 'raw');
+      if (linkOrSkip(p.join(shoot.path, 'RAW'), other.path) == null) return;
+      if (!lockOrSkip(locked)) return;
+
+      final result = await sortPhotos(input: shoot, output: shoot);
+
+      expect(result.moves, isEmpty);
+      expect(
+        result.failures.single.reason,
+        'It was copied, but the original is locked',
+      );
+      expect(locked.readAsStringSync(), 'raw');
+      expect(treeOf(other), {'A.ARW': 'raw'});
     });
 
     test('a full drive leaves the original in place', () async {

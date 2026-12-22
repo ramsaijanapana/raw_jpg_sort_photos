@@ -181,6 +181,29 @@ void main() {
     });
   }
 
+  for (final name in ['RAW', 'JPG']) {
+    test('photos in a shoot that others are exported into its $name/',
+        () async {
+      final other = tempFolder();
+      put(other, 'IMG_1.ARW', 'there');
+      await decide(other, {'there': CullFlag.skip});
+      put(shoot, 'IMG_1.ARW', 'new');
+
+      await exportKept(
+        source: shoot,
+        destination: Directory(p.join(other.path, name)),
+        pairs: await scanPhotos(shoot),
+        session: CullSession({'IMG_1': CullFlag.keep}),
+        includeJpgs: true,
+      );
+
+      expect(await decisionsIn(other), {
+        'there': CullFlag.skip,
+        'new': CullFlag.undecided,
+      });
+    });
+  }
+
   test('a file with nothing to change is left as it is', () async {
     // The way the older Python app writes it.
     const session = '{\n  "IMG_1": "keep"\n}';

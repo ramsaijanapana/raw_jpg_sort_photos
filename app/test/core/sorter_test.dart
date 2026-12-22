@@ -401,6 +401,184 @@ void main() {
     });
   });
 
+  group('sortPhotos — edits whose photo was sorted without them', () {
+    Future<SortResult> sortInPlace({
+      ConflictPolicy onConflict = ConflictPolicy.skip,
+      void Function(SortProgress)? onProgress,
+    }) =>
+        sortPhotos(
+          input: tmp,
+          output: tmp,
+          includeSidecars: true,
+          onConflict: onConflict,
+          onProgress: onProgress,
+        );
+
+    test('are brought there the next time', () async {
+      put(tmp, 'IMG_1.ARW');
+      final locked = put(tmp, 'IMG_1.xmp', 'edits');
+      if (!lockOrSkip(locked)) return;
+      final first = await sortInPlace();
+      expect(first.failures.single.path, locked.path);
+      unlock(locked);
+      put(tmp, 'IMG_2.ARW');
+
+      final seen = <SortProgress>[];
+      final second = await sortInPlace(onProgress: seen.add);
+
+      expect(second.total, 1);
+      expect(second.sidecarCount, 1);
+      expect(second.failures, isEmpty);
+      expect(seen.map((s) => '${s.current}/${s.total} ${s.fileName}'), [
+        '1/1 IMG_2.ARW',
+      ]);
+      expect(
+        treeOf(tmp).keys,
+        unorderedEquals(['RAW/IMG_1.ARW', 'RAW/IMG_1.xmp', 'RAW/IMG_2.ARW']),
+      );
+    });
+
+    test('also when no photo is left to sort', () async {
+      put(tmp, 'RAW/IMG_1.ARW');
+      put(tmp, 'JPG/IMG_1.JPG');
+      put(tmp, 'JPG/IMG_2.JPG');
+      put(tmp, 'IMG_1.xmp');
+      put(tmp, 'img_1.arw.xmp');
+      put(tmp, 'IMG_1.JPG.xmp');
+      put(tmp, 'IMG_2.xmp');
+      put(tmp, 'IMG_3.xmp');
+      final before = treeOf(tmp);
+
+      final result = await sortInPlace();
+
+      expect(result.total, 0);
+      expect(result.photoCount, 0);
+      expect(result.sidecarCount, 4);
+      expect(result.canUndo, isTrue);
+      expect(
+        treeOf(tmp).keys,
+        unorderedEquals([
+          'RAW/IMG_1.ARW',
+          'RAW/IMG_1.xmp',
+          'RAW/img_1.arw.xmp',
+          'JPG/IMG_1.JPG',
+          'JPG/IMG_1.JPG.xmp',
+          'JPG/IMG_2.JPG',
+          'JPG/IMG_2.xmp',
+          'IMG_3.xmp',
+        ]),
+      );
+
+      final undo = await undoSort(result);
+
+      expect(undo.restored, 4);
+      expect(treeOf(tmp), before);
+    });
+
+    test('go to the RAW, not along with the JPG', () async {
+      put(tmp, 'RAW/IMG_1.ARW');
+      put(tmp, 'IMG_1.JPG');
+      put(tmp, 'IMG_1.xmp');
+      put(tmp, 'IMG_1.JPG.xmp');
+
+      final result = await sortInPlace();
+
+      expect(result.jpgCount, 1);
+      expect(result.sidecarCount, 2);
+      expect(
+        treeOf(tmp).keys,
+        unorderedEquals([
+          'RAW/IMG_1.ARW',
+          'RAW/IMG_1.xmp',
+          'JPG/IMG_1.JPG',
+          'JPG/IMG_1.JPG.xmp',
+        ]),
+      );
+    });
+
+    test('unless the JPG is another photo', () async {
+      put(tmp, 'RAW/IMG_1.ARW', 'last week');
+      put(tmp, 'JPG/IMG_1.JPG', 'last week');
+      put(tmp, 'IMG_1.JPG', 'today');
+      put(tmp, 'IMG_1.xmp', 'edits of today');
+
+      await sortInPlace(onConflict: ConflictPolicy.keepBoth);
+
+      expect(treeOf(tmp), {
+        'RAW/IMG_1.ARW': 'last week',
+        'JPG/IMG_1.JPG': 'last week',
+        'JPG/IMG_1 (1).JPG': 'today',
+        'JPG/IMG_1 (1).xmp': 'edits of today',
+      });
+    });
+
+    test('stay when it is not certain whose they are', () async {
+      put(tmp, 'RAW/IMG_1.ARW', 'last week');
+      put(tmp, 'IMG_1.ARW', 'today');
+      final edits = put(tmp, 'IMG_1.xmp', 'edits of today');
+      if (!lockOrSkip(edits)) return;
+      await sortInPlace(onConflict: ConflictPolicy.keepBoth);
+      unlock(edits);
+      final before = treeOf(tmp);
+      expect(before.keys, contains('RAW/IMG_1 (1).ARW'));
+
+      final result = await sortInPlace(onConflict: ConflictPolicy.keepBoth);
+
+      // By their name, they would now go to the photo of last week.
+      expect(treeOf(tmp), before);
+      expect(result.sidecarCount, 0);
+      expect(result.failures.single.path, edits.path);
+      expect(result.failures.single.reason, contains('not clear'));
+    });
+
+    test('never replace the edits that are there', () async {
+      put(tmp, 'RAW/IMG_1.ARW');
+      final late = put(tmp, 'IMG_1.xmp', 'old');
+      put(tmp, 'RAW/IMG_1.xmp', 'new');
+      put(tmp, 'RAW/IMG_2.ARW');
+      put(tmp, 'IMG_2.xmp', 'the same');
+      put(tmp, 'RAW/IMG_2.xmp', 'the same');
+      final before = treeOf(tmp);
+
+      final result = await sortInPlace();
+
+      expect(result.sidecarCount, 0);
+      expect(result.failures.single.path, late.path);
+      expect(result.failures.single.reason, contains('edits'));
+      expect(treeOf(tmp), before);
+    });
+
+    test('stay when they are not wanted, or the photos are copied', () async {
+      put(tmp, 'RAW/IMG_1.ARW');
+      put(tmp, 'IMG_1.xmp');
+      put(tmp, 'IMG_2.ARW');
+      final out = tempFolder();
+
+      await sortPhotos(input: tmp, output: out, includeSidecars: true);
+      expect(treeOf(out).keys, ['RAW/IMG_2.ARW']);
+
+      await sortPhotos(input: tmp, output: tmp);
+      expect(
+        treeOf(tmp).keys,
+        unorderedEquals(['RAW/IMG_1.ARW', 'RAW/IMG_2.ARW', 'IMG_1.xmp']),
+      );
+    });
+
+    test('are left alone when they are links', () async {
+      put(tmp, 'RAW/IMG_1.ARW');
+      put(tmp, 'elsewhere/IMG_1.xmp');
+      final link =
+          linkOrSkip(p.join(tmp.path, 'IMG_1.xmp'), 'elsewhere/IMG_1.xmp');
+      if (link == null) return;
+      final before = treeOf(tmp);
+
+      final result = await sortInPlace();
+
+      expect(result.sidecarCount, 0);
+      expect(treeOf(tmp), before);
+    });
+  });
+
   group('sortPhotos — where it sorts', () {
     test('a link to the folder is the same folder', () async {
       put(tmp, 'photo.arw');

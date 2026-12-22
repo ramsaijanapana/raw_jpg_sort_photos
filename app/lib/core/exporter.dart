@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'cull_session.dart';
 import 'decision_keeper.dart';
 import 'models.dart';
+import 'path_lock.dart';
 import 'photo_transfer.dart';
 
 /// Exports kept photos to [destination].
@@ -18,7 +20,8 @@ import 'photo_transfer.dart';
 ///
 /// Returns an [ExportResult] describing what happened, failures included: one
 /// file that cannot be read or written does not stop the others. Throws a
-/// [FileSystemException] when [destination] cannot be created or read.
+/// [FileSystemException] when [destination] cannot be created or read. While
+/// something else brings files into it, the export waits for its turn.
 Future<ExportResult> exportKept({
   required Directory source,
   required Directory destination,
@@ -29,69 +32,93 @@ Future<ExportResult> exportKept({
   void Function(SortProgress)? onProgress,
   bool Function()? shouldCancel,
 }) async {
-  await destination.create(recursive: true);
-  final folder = await DestinationFolder.open(destination.path);
-  final decisions = await DecisionKeeper.of(destination);
-
-  // Photos that share a JPG, such as a CR2 and the DNG made from it, go
-  // together: the JPG only once, and all of them under the same number.
-  final photos = <List<TransferFile>>[];
-  final byPath = <String, List<TransferFile>>{};
-  for (final pair in pairs) {
-    if (session.flagFor(pair.id) != CullFlag.keep) continue;
-    final files = TransferFile.withSidecars(
-      [
-        if (pair.raw case final raw?) TransferFile(raw, folder),
-        if (pair.jpg case final jpg? when includeJpgs || pair.raw == null)
-          TransferFile(jpg, folder),
-      ],
-      includeSidecars ? pair.sidecars : const [],
+  final lock =
+      await PathLock.of([destination.path], shouldCancel: shouldCancel);
+  if (lock == null) {
+    return ExportResult(
+      copied: 0,
+      outputPath: destination.path,
+      cancelled: true,
     );
-    final others = files.map((file) => byPath[file.file.path]).nonNulls.toSet();
-    files.removeWhere((file) => byPath.containsKey(file.file.path));
-    // Unless they have the very same name, and need different numbers.
-    final names = {for (final file in files) file.name.toLowerCase()};
-    others.removeWhere(
-      (photo) => photo.any((file) => names.contains(file.name.toLowerCase())),
-    );
-    final List<TransferFile> photo;
-    if (others.isEmpty) {
-      photos.add(photo = files);
-    } else {
-      photo = others.first..addAll(files);
-    }
-    for (final file in files) {
-      byPath[file.file.path] = photo;
-    }
   }
+  try {
+    await destination.create(recursive: true);
+    final folder = await DestinationFolder.open(destination.path);
+    final decisions = [
+      await DecisionKeeper.of(destination),
+      // What arrives in the RAW/ or JPG/ of a shoot joins the photos there.
+      if (const {'RAW', 'JPG'}
+          .contains(p.basename(destination.path).toUpperCase()))
+        await DecisionKeeper.of(destination.parent),
+    ];
 
-  final transfer = PhotoTransfer(
-    photos,
-    move: false,
-    onConflict: ConflictPolicy.keepBoth,
-    source: source,
-    destination: destination,
-    folders: [folder],
-  );
-  final total = byPath.length;
-  var current = 0;
-  await transfer.run(
-    beforeEach: (file) {
-      current++;
-      onProgress?.call(
-        SortProgress(current: current, total: total, fileName: file.name),
+    // Photos that share a JPG, such as a CR2 and the DNG made from it, go
+    // together: the JPG only once, and all of them under the same number.
+    final photos = <List<TransferFile>>[];
+    final byPath = <String, List<TransferFile>>{};
+    for (final pair in pairs) {
+      if (session.flagFor(pair.id) != CullFlag.keep) continue;
+      final files = TransferFile.withSidecars(
+        [
+          if (pair.raw case final raw?) TransferFile(raw, folder),
+          if (pair.jpg case final jpg? when includeJpgs || pair.raw == null)
+            TransferFile(jpg, folder),
+        ],
+        includeSidecars ? pair.sidecars : const [],
       );
-    },
-    shouldCancel: shouldCancel,
-  );
+      final others =
+          files.map((file) => byPath[file.file.path]).nonNulls.toSet();
+      files.removeWhere((file) => byPath.containsKey(file.file.path));
+      // Unless they have the very same name, and need different numbers.
+      final names = {for (final file in files) file.name.toLowerCase()};
+      others.removeWhere(
+        (photo) => photo.any((file) => names.contains(file.name.toLowerCase())),
+      );
+      final List<TransferFile> photo;
+      if (others.isEmpty) {
+        photos.add(photo = files);
+      } else {
+        photo = others.first..addAll(files);
+      }
+      for (final file in files) {
+        byPath[file.file.path] = photo;
+      }
+    }
 
-  return ExportResult(
-    copied: transfer.filesThat(TransferOutcome.arrived).length,
-    outputPath: destination.path,
-    alreadyThere: transfer.filesThat(TransferOutcome.alreadyThere).length,
-    renamed: photos.where((files) => files.any((file) => file.renamed)).length,
-    failures: [...transfer.failures, ...await decisions.follow(const [])],
-    cancelled: transfer.cancelled,
-    stoppedReason: transfer.stoppedReason,
-  );
+    final transfer = PhotoTransfer(
+      photos,
+      move: false,
+      onConflict: ConflictPolicy.keepBoth,
+      source: source,
+      destination: destination,
+      folders: [folder],
+    );
+    final total = byPath.length;
+    var current = 0;
+    await transfer.run(
+      beforeEach: (file) {
+        current++;
+        onProgress?.call(
+          SortProgress(current: current, total: total, fileName: file.name),
+        );
+      },
+      shouldCancel: shouldCancel,
+    );
+
+    return ExportResult(
+      copied: transfer.filesThat(TransferOutcome.arrived).length,
+      outputPath: destination.path,
+      alreadyThere: transfer.filesThat(TransferOutcome.alreadyThere).length,
+      renamed:
+          photos.where((files) => files.any((file) => file.renamed)).length,
+      failures: [
+        ...transfer.failures,
+        for (final keeper in decisions) ...await keeper.follow(const []),
+      ],
+      cancelled: transfer.cancelled,
+      stoppedReason: transfer.stoppedReason,
+    );
+  } finally {
+    lock.release();
+  }
 }
