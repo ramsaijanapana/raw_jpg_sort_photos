@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -640,17 +641,44 @@ void main() {
       expect(_decodedWidth(tester), greaterThan(256));
     });
 
-    testWidgets('a file that can’t be read counts as such', (tester) async {
+    testWidgets('a file that can’t be read is not called one without',
+        (tester) async {
+      var connected = false;
       final review = await ReviewTester.pump(
         tester,
-        folder: makeShoot(1, jpgOnly: {1}),
-        previews: (_) => Future.error(Exception('Permission denied')),
+        folder: makeShoot(3, rawOnly: {1}, jpgOnly: {2}),
+        previews: (path) => connected
+            ? preview
+            : Future.error(PathNotFoundException(path, const OSError('Gone'))),
       );
-      final problem = find.text('This JPG can’t be shown');
-      await review.catchUp(() => problem.evaluate().isNotEmpty);
-      expect(problem, findsOneWidget);
-      expect(find.textContaining('Show the'), findsNothing);
-      expect(find.textContaining('Permission'), findsNothing);
+      for (final (kind, hasOther) in [
+        ('RAW file', false),
+        ('JPG', false),
+        ('JPG', true),
+      ]) {
+        final problem = find.text('This $kind can’t be read');
+        await review.catchUp(() => problem.evaluate().isNotEmpty);
+        expect(problem, findsOneWidget);
+        expect(
+          find.text('It may have been moved, or its drive may be disconnected.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('preview'), findsNothing);
+        expect(find.textContaining('Gone'), findsNothing);
+        expect(find.text('Show the RAW'), hasOther ? findsOne : findsNothing);
+        if (!hasOther) await review.press(LogicalKeyboardKey.arrowRight);
+      }
+
+      // Still not there.
+      await tester.tap(find.text('Try again'));
+      await review.catchUp();
+      expect(find.text('This JPG can’t be read'), findsOneWidget);
+
+      connected = true;
+      await tester.tap(find.text('Try again'));
+      await _ready(review, [3]);
+      expect(find.text('This JPG can’t be read'), findsNothing);
+      expect(_decodedWidth(tester), greaterThan(256));
     });
   });
 

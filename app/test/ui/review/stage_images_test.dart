@@ -197,7 +197,7 @@ void main() {
     );
   });
 
-  test('says when there is nothing to show', () async {
+  test('says when there is nothing to show, and why', () async {
     want(['missing', 'unreadable', 'broken']);
     reads['missing']!.complete(null);
     await wait();
@@ -206,8 +206,12 @@ void main() {
       'broken',
       PreviewData(bytes: Uint8List(8), width: 600, height: 400),
     );
-    for (final path in reads.keys) {
-      expect(images.photo(path).value.unavailable, isTrue, reason: path);
+    for (final (path, problem) in [
+      ('missing', PhotoProblem.noPreview),
+      ('unreadable', PhotoProblem.unreadable),
+      ('broken', PhotoProblem.noPreview),
+    ]) {
+      expect(images.photo(path).value.problem, problem, reason: path);
     }
   });
 

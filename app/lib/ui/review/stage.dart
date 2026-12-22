@@ -155,13 +155,9 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
       _shownPhoto?.removeListener(_onImage);
       _shownPhoto = widget.images.photo(path)..addListener(_onImage);
       _showSize(samePhoto: samePhoto);
-      if (_shownPhoto!.value.unavailable) {
-        // Reading it ahead of time may have failed only because its drive was
-        // gone for a moment.
-        ref
-          ..invalidate(previewProvider(path))
-          ..invalidate(exifProvider(photo.primary.path));
-      }
+      // Reading it ahead of time may have failed only because its drive was
+      // gone for a moment.
+      if (_shownPhoto!.value.unavailable) _tryAgain();
     }
     widget.images.update(
       [
@@ -188,6 +184,15 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
     for (final path in wanted) {
       _exposures[path] ??= ref.listenManual(exifProvider(path), (_, _) {});
     }
+  }
+
+  /// Reads the photo on the stage once more.
+  void _tryAgain() {
+    final CullState(:currentPair, :source) = ref.read(cullControllerProvider);
+    if (currentPair == null) return;
+    ref
+      ..invalidate(previewProvider(previewPathFor(currentPair, source)))
+      ..invalidate(exifProvider(currentPair.primary.path));
   }
 
   /// The RAW of a photo shown from its JPG, or the other way round.
@@ -361,7 +366,12 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
                   _NotSharpYet(
                     key: ValueKey(path),
                     image: widget.images.photo(path),
-                    unavailable: _Unavailable(photo: photo, path: path),
+                    unavailable: (problem) => _Unavailable(
+                      problem,
+                      photo: photo,
+                      path: path,
+                      onTryAgain: _tryAgain,
+                    ),
                   ),
                   ..._controls,
                 ],
@@ -585,7 +595,7 @@ class _NotSharpYet extends StatefulWidget {
   });
 
   final ValueListenable<StagePhoto> image;
-  final Widget unavailable;
+  final Widget Function(PhotoProblem problem) unavailable;
 
   @override
   State<_NotSharpYet> createState() => _NotSharpYetState();
@@ -615,7 +625,9 @@ class _NotSharpYetState extends State<_NotSharpYet> {
     return ValueListenableBuilder(
       valueListenable: widget.image,
       builder: (context, shown, _) {
-        if (shown.unavailable) return widget.unavailable;
+        if (shown.problem case final problem?) {
+          return widget.unavailable(problem);
+        }
         if (shown.sharp || !_late) return const SizedBox.shrink();
         return Align(
           alignment: Alignment.bottomCenter,
@@ -643,16 +655,24 @@ class _NotSharpYetState extends State<_NotSharpYet> {
   }
 }
 
-/// Stands in for a photo whose file holds nothing that can be shown.
+/// Stands in for a photo of which nothing can be shown, and says why.
 class _Unavailable extends ConsumerWidget {
-  const _Unavailable({required this.photo, required this.path});
+  const _Unavailable(
+    this.problem, {
+    required this.photo,
+    required this.path,
+    required this.onTryAgain,
+  });
 
+  final PhotoProblem problem;
   final PhotoPair photo;
   final String path;
+  final VoidCallback onTryAgain;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isRaw = path == photo.raw?.path;
+    final unreadable = problem == PhotoProblem.unreadable;
     final text = Theme.of(context).textTheme;
     return Center(
       child: SingleChildScrollView(
@@ -667,25 +687,45 @@ class _Unavailable extends ConsumerWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              isRaw
-                  ? 'This RAW file has no preview to show'
-                  : 'This JPG can’t be shown',
+              switch (problem) {
+                PhotoProblem.unreadable when isRaw =>
+                  'This RAW file can’t be read',
+                PhotoProblem.unreadable => 'This JPG can’t be read',
+                PhotoProblem.noPreview when isRaw =>
+                  'This RAW file has no preview to show',
+                PhotoProblem.noPreview => 'This JPG can’t be shown',
+              },
               textAlign: TextAlign.center,
               style: text.titleMedium,
             ),
             const SizedBox(height: 4),
             Text(
-              'You can still keep or skip the photo.',
+              unreadable
+                  ? 'It may have been moved, or its drive may be disconnected.'
+                  : 'You can still keep or skip the photo.',
               textAlign: TextAlign.center,
               style: text.bodyMedium?.copyWith(color: AppColors.inkMuted),
             ),
-            if (photo.isPair) ...[
+            if (unreadable || photo.isPair) ...[
               const SizedBox(height: 16),
-              OutlinedButton(
-                onPressed: () => ref
-                    .read(cullControllerProvider.notifier)
-                    .setSource(isRaw ? PhotoSource.jpg : PhotoSource.raw),
-                child: Text(isRaw ? 'Show the JPG' : 'Show the RAW'),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (unreadable)
+                    OutlinedButton(
+                      onPressed: onTryAgain,
+                      child: const Text('Try again'),
+                    ),
+                  if (photo.isPair)
+                    OutlinedButton(
+                      onPressed: () => ref
+                          .read(cullControllerProvider.notifier)
+                          .setSource(isRaw ? PhotoSource.jpg : PhotoSource.raw),
+                      child: Text(isRaw ? 'Show the JPG' : 'Show the RAW'),
+                    ),
+                ],
               ),
             ],
           ],

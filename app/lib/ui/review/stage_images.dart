@@ -9,15 +9,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/preview_cache.dart';
 import 'stage_zoom.dart';
 
+/// Why nothing can be shown of a photo.
+enum PhotoProblem {
+  /// The file holds no preview that can be shown.
+  noPreview,
+
+  /// The file can’t be read. It may be possible the next time.
+  unreadable,
+}
+
 /// What can be shown of one photo so far.
 @immutable
 class StagePhoto {
-  const StagePhoto({
-    this.size,
-    this.fitted,
-    this.full,
-    this.unavailable = false,
-  });
+  const StagePhoto({this.size, this.fitted, this.full, this.problem});
 
   /// True size of the preview in pixels, once it has been read.
   final Size? size;
@@ -28,9 +32,10 @@ class StagePhoto {
   /// Decoded in full, to look at from close by.
   final ui.Image? full;
 
-  /// The file holds no preview that can be shown, or can't be read.
-  final bool unavailable;
+  /// Null unless there is nothing to show.
+  final PhotoProblem? problem;
 
+  bool get unavailable => problem != null;
   bool get sharp => fitted != null || full != null;
 }
 
@@ -168,7 +173,12 @@ class StageImages {
     slot.subscription = _listen(path, (value) {
       // A failed read may be tried again while its error is known already.
       if (value.isLoading && !value.hasError) return;
-      slot.setPreview(value.hasError ? null : value.value);
+      slot.setPreview(
+        value.hasError ? null : value.value,
+        problem: value.hasError
+            ? PhotoProblem.unreadable
+            : PhotoProblem.noPreview,
+      );
       _finish(slot);
     });
   }
@@ -245,8 +255,9 @@ class _Slot {
   bool fullFailed = false;
 
   /// Takes over what was read, also when that happens once more. The photo
-  /// then stays in sight until it has been decoded again.
-  void setPreview(PreviewData? data) {
+  /// then stays in sight until it has been decoded again. Without [data] it
+  /// has the [problem].
+  void setPreview(PreviewData? data, {required PhotoProblem problem}) {
     if (released) return;
     final before = photo.value;
     preview = data;
@@ -256,8 +267,11 @@ class _Slot {
         ? null
         : Size(data.width.toDouble(), data.height.toDouble());
     final fitted = size == before.size ? before.fitted : null;
-    photo.value =
-        StagePhoto(size: size, fitted: fitted, unavailable: size == null);
+    photo.value = StagePhoto(
+      size: size,
+      fitted: fitted,
+      problem: data == null ? problem : null,
+    );
     if (fitted == null) _disposeAfterFrame(before.fitted);
     _disposeAfterFrame(before.full);
   }
@@ -280,7 +294,9 @@ class _Slot {
         size: before.size,
         fitted: image,
         full: before.full,
-        unavailable: image == null && before.full == null,
+        problem: image == null && before.full == null
+            ? PhotoProblem.noPreview
+            : null,
       );
       _disposeAfterFrame(before.fitted);
     }
