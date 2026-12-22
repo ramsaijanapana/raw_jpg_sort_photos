@@ -273,7 +273,9 @@ void main() {
           File(pipe).openSync(mode: FileMode.write).closeSync();
         }
       });
-      final read = <int>[];
+
+      /// The photos that were read, whether or not anybody still waited.
+      final read = <int>{};
 
       /// Lets the reading of these photos go on, now or once it begins.
       void answer(List<int> photos) {
@@ -285,14 +287,21 @@ void main() {
         }
       }
 
-      List<ProviderSubscription<Object?>> show(List<int> photos) => [
+      /// The photos that somebody got the exposure of, in that order.
+      final shown = <int>[];
+      List<ProviderSubscription<AsyncValue<ExifSummary?>>> show(
+        List<int> photos,
+      ) =>
+          [
             for (final i in photos)
-              container.listen(exifProvider(pipes[i]), (_, _) {}),
+              container.listen(exifProvider(pipes[i]), (_, exposure) {
+                if (!exposure.isLoading) shown.add(i);
+              }),
           ];
 
-      /// Until [count] of them were read, and a little longer.
+      /// Until [count] of them are shown, and a little longer.
       Future<void> wait(int count) async {
-        for (var i = 0; i < 500 && read.length < count; i++) {
+        for (var i = 0; i < 500 && shown.length < count; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -314,12 +323,13 @@ void main() {
       expect(read, isEmpty, reason: 'nobody can call off the first two');
 
       answer([0]);
-      await wait(4);
-      expect(read, [0, 5, 3, 4], reason: '2 is no longer on the screen');
+      await wait(3);
+      expect(shown, [5, 3, 4]);
+      expect(read, {0, 3, 4, 5}, reason: '2 is no longer on the screen');
 
       show([2]);
-      await wait(5);
-      expect(read.last, 2);
+      await wait(4);
+      expect(shown.last, 2);
     }, skip: Platform.isWindows ? 'It has no such pipes.' : false);
 
     test('load again what is on screen when the folder changes', () async {
