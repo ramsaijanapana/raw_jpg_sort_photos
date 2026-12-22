@@ -90,7 +90,7 @@ jobs:
             windows)
               cp -r build/windows/x64/runner/Release ../dist/photo_sorter-windows-x64 ;;
             macos)
-              ditto -c -k --keepParent build/macos/Build/Products/Release/photo_sorter.app ../dist/photo_sorter-macos.zip ;;
+              ditto -c -k --keepParent "build/macos/Build/Products/Release/Photo Sorter.app" ../dist/photo_sorter-macos.zip ;;
           esac
 
       - name: Upload artifact

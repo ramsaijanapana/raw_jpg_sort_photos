@@ -90,11 +90,13 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.photosorter" "\0"
-            VALUE "FileDescription", "photo_sorter" "\0"
+            VALUE "FileDescription", "Photo Sorter" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "photo_sorter" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.photosorter. All rights reserved." "\0"
             VALUE "OriginalFilename", "photo_sorter.exe" "\0"
+            // Names the folder that the settings are in, together with
+            // CompanyName. Another name here would start with new settings.
             VALUE "ProductName", "photo_sorter" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
