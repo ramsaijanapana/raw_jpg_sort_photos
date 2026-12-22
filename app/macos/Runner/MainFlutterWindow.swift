@@ -23,8 +23,30 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     FolderAccess.register(with: flutterViewController.engine.binaryMessenger)
+    StayAwake.register(with: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
+  }
+}
+
+/// The macOS side of `stayAwakeProvider` in Dart. The display may go dark.
+private enum StayAwake {
+  static func register(with messenger: FlutterBinaryMessenger) {
+    var activity: NSObjectProtocol?
+    let channel = FlutterMethodChannel(
+      name: "photo_sorter/stay_awake", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      if let running = activity {
+        ProcessInfo.processInfo.endActivity(running)
+        activity = nil
+      }
+      if call.arguments as? Bool == true {
+        activity = ProcessInfo.processInfo.beginActivity(
+          options: [.userInitiated, .idleSystemSleepDisabled],
+          reason: "Moving or copying photos")
+      }
+      result(nil)
+    }
   }
 }
 

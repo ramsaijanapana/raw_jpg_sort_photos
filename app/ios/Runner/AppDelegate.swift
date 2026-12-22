@@ -15,6 +15,14 @@ import UIKit
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "FolderAccess") {
       FolderAccess.register(with: registrar)
     }
+    // The iOS side of `stayAwakeProvider` in Dart.
+    FlutterMethodChannel(
+      name: "photo_sorter/stay_awake",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    ).setMethodCallHandler { call, result in
+      UIApplication.shared.isIdleTimerDisabled = call.arguments as? Bool == true
+      result(nil)
+    }
   }
 }
 
