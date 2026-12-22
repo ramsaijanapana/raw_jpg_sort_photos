@@ -8,61 +8,57 @@ import 'models.dart';
 /// Includes files in [folder] itself and in [folder/RAW/] if that subdirectory
 /// exists. Results are sorted by file name (base name, not full path).
 Future<List<File>> scanRaws(Directory folder) async {
-  final results = <File>[];
-
-  // Scan root folder
-  if (await folder.exists()) {
-    await for (final entity in folder.list(recursive: false)) {
-      if (entity is File && isRaw(entity.path)) {
-        results.add(entity);
-      }
-    }
-  }
-
-  // Also scan folder/RAW/ subdirectory if it exists
-  final rawSub = Directory(p.join(folder.path, 'RAW'));
-  if (await rawSub.exists()) {
-    await for (final entity in rawSub.list(recursive: false)) {
-      if (entity is File && isRaw(entity.path)) {
-        results.add(entity);
-      }
-    }
-  }
-
-  // Sort by base file name (case-sensitive, matches Python behavior)
-  results.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
-  return results;
+  final photos = await scanPairs(folder);
+  return [for (final photo in photos) photo.raw!];
 }
 
-/// Scans [folder] and pairs each RAW file with a companion JPG (if found).
+/// Scans [folder] for RAW files and pairs each with its companion JPG.
 ///
-/// For each RAW, looks for a file with the same stem and a JPG extension in:
-/// 1. [folder] itself
-/// 2. [folder/JPG/] subdirectory
-///
-/// Extensions tried (case-sensitive): .jpg, .JPG, .jpeg, .JPEG
+/// JPGs that have no RAW are left out; use [scanPhotos] to include them.
 Future<List<PhotoPair>> scanPairs(Directory folder) async {
-  final raws = await scanRaws(folder);
-  final jpgSub = Directory(p.join(folder.path, 'JPG'));
+  final photos = await scanPhotos(folder);
+  return [
+    for (final photo in photos)
+      if (photo.raw != null) photo,
+  ];
+}
 
-  final pairs = <PhotoPair>[];
-  for (final rawFile in raws) {
-    final stem = p.basenameWithoutExtension(rawFile.path);
-    File? foundJpg;
-
-    outer:
-    for (final ext in const ['.jpg', '.JPG', '.jpeg', '.JPEG']) {
-      for (final dir in [folder, jpgSub]) {
-        final candidate = File(p.join(dir.path, '$stem$ext'));
-        if (await candidate.exists()) {
-          foundJpg = candidate;
-          break outer;
-        }
-      }
-    }
-
-    pairs.add(PhotoPair(stem: stem, raw: rawFile, jpg: foundJpg));
+/// Finds every photo in [folder]: RAW files, JPGs, and RAW+JPG pairs matched
+/// by file name.
+///
+/// Looks in [folder] itself and in its `RAW/` and `JPG/` subfolders, so a
+/// folder reads the same before and after sorting. Sorted by stem.
+///
+/// Throws a [FileSystemException] when [folder] cannot be read.
+Future<List<PhotoPair>> scanPhotos(Directory folder) async {
+  Future<List<File>> filesIn(Directory dir) async {
+    if (!await dir.exists()) return const [];
+    return [
+      await for (final entity in dir.list())
+        if (entity is File && !isAppleDouble(entity.path)) entity,
+    ];
   }
 
-  return pairs;
+  final root = await filesIn(folder);
+  final rawDir = await filesIn(Directory(p.join(folder.path, 'RAW')));
+  final jpgDir = await filesIn(Directory(p.join(folder.path, 'JPG')));
+
+  final jpgs = <String, File>{
+    for (final f in jpgDir.where((f) => isJpg(f.path)))
+      p.basenameWithoutExtension(f.path): f,
+    for (final f in root.where((f) => isJpg(f.path)))
+      p.basenameWithoutExtension(f.path): f,
+  };
+  final photos = <PhotoPair>[];
+  final paired = <String>{};
+  for (final raw in [...rawDir, ...root].where((f) => isRaw(f.path))) {
+    final stem = p.basenameWithoutExtension(raw.path);
+    paired.add(stem);
+    photos.add(PhotoPair(stem: stem, raw: raw, jpg: jpgs[stem]));
+  }
+  for (final MapEntry(key: stem, value: jpg) in jpgs.entries) {
+    if (!paired.contains(stem)) photos.add(PhotoPair(stem: stem, jpg: jpg));
+  }
+  photos.sort((a, b) => a.stem.compareTo(b.stem));
+  return photos;
 }

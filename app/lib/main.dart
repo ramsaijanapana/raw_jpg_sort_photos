@@ -2,15 +2,24 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'services/prefs_service.dart';
 import 'ui/app_shell.dart';
+import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(
+      const ['Barlow'],
+      await rootBundle.loadString('assets/fonts/OFL.txt'),
+    );
+  });
 
   final prefs = await SharedPreferences.getInstance();
 
@@ -28,6 +37,8 @@ Future<void> main() async {
         title: 'Photo Sorter',
       );
       await windowManager.waitUntilReadyToShow(options, () async {
+        // Match the title bar to the app, which is always dark.
+        await windowManager.setBrightness(Brightness.dark);
         await windowManager.center();
         await windowManager.show();
         await windowManager.focus();
@@ -50,22 +61,10 @@ class PhotoSorterApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF4F8EF7);
-
     return MaterialApp(
       title: 'Photo Sorter',
-      themeMode: ThemeMode.system,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: seed),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seed,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: buildAppTheme(),
+      debugShowCheckedModeBanner: false,
       home: const AppShell(),
     );
   }

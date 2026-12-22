@@ -12,6 +12,7 @@ import '../../core/models.dart';
 import '../../services/file_pick_service.dart';
 import '../../services/prefs_service.dart';
 import '../../state/cull_controller.dart';
+import '../../state/export_controller.dart';
 
 // ---------------------------------------------------------------------------
 // Palette constants
@@ -171,7 +172,6 @@ class _ReviewBodyState extends ConsumerState<_ReviewBody> {
       (prev, next) {
         final pairs = state.pairs;
         if (pairs.isEmpty) return;
-        final mode = state.mode;
         // Capture context-dependent values before entering async code.
         final size = MediaQuery.sizeOf(context);
         final dpr = MediaQuery.devicePixelRatioOf(context);
@@ -180,9 +180,10 @@ class _ReviewBodyState extends ConsumerState<_ReviewBody> {
         for (final offset in [1, 2, -1]) {
           final ni = next + offset;
           if (ni < 0 || ni >= pairs.length) continue;
-          final key = (stem: pairs[ni].stem, mode: mode);
-          ref.read(previewProvider(key).future).then((bytes) {
-            if (bytes == null) return;
+          final key = previewPathFor(pairs[ni], state.source);
+          ref.read(previewProvider(key).future).then((data) {
+            if (data == null) return;
+            final bytes = data.bytes;
             if (!mounted) return;
             // ignore: use_build_context_synchronously
             precacheImage(stageProvider(bytes, cw), context);
@@ -210,7 +211,7 @@ class _ReviewBodyState extends ConsumerState<_ReviewBody> {
           onKeep: ctrl.keep,
           onSkip: ctrl.skip,
           onUnflag: () => ctrl.unflag(),
-          onToggleMode: () => ctrl.toggleMode(),
+          onToggleMode: () => ctrl.toggleSource(),
           onFirst: () => ctrl.goto(0),
           onLast: () => ctrl.goto(state.pairs.length - 1),
           onUndo: ctrl.undo,
@@ -472,9 +473,9 @@ class _TopBar extends ConsumerWidget {
             if (isVeryNarrow)
               // Under 400px: icon-only toggle to save horizontal space.
               _ModeToggleCompact(
-                mode: state.mode,
+                mode: state.source.name,
                 onChanged: (m) =>
-                    ref.read(cullControllerProvider.notifier).setMode(m),
+                    ref.read(cullControllerProvider.notifier).setSource(PhotoSource.values.byName(m)),
               )
             else
               SegmentedButton<String>(
@@ -482,9 +483,9 @@ class _TopBar extends ConsumerWidget {
                   ButtonSegment(value: 'jpg', label: Text('JPG')),
                   ButtonSegment(value: 'raw', label: Text('RAW')),
                 ],
-                selected: {state.mode},
+                selected: {state.source.name},
                 onSelectionChanged: (s) =>
-                    ref.read(cullControllerProvider.notifier).setMode(s.first),
+                    ref.read(cullControllerProvider.notifier).setSource(PhotoSource.values.byName(s.first)),
                 style: SegmentedButton.styleFrom(
                   padding: EdgeInsets.zero,
                   minimumSize: const Size(36, 30),
@@ -779,7 +780,7 @@ class _StageState extends ConsumerState<_Stage>
     final ctrl = widget.ctrl;
     final pair = state.currentPair;
     final flag = pair != null
-        ? (state.flags[pair.stem] ?? CullFlag.undecided)
+        ? (state.flagOf(pair))
         : CullFlag.undecided;
 
     final stageWidget = LayoutBuilder(
@@ -879,7 +880,7 @@ class _StageState extends ConsumerState<_Stage>
 
                 // EXIF overlay pill (bottom-left)
                 if (pair != null && widget.showExif)
-                  _ExifOverlay(stem: pair.stem),
+                  _ExifOverlay(path: pair.primary.path),
               ],
             ),
           ),
@@ -1066,7 +1067,7 @@ class _StageContentState extends ConsumerState<_StageContent> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    final key = (stem: pair.stem, mode: widget.state.mode);
+    final key = previewPathFor(pair, widget.state.source);
     final previewAsync = ref.watch(previewProvider(key));
 
     return previewAsync.when(
@@ -1077,7 +1078,8 @@ class _StageContentState extends ConsumerState<_StageContent> {
           style: const TextStyle(color: Colors.red),
         ),
       ),
-      data: (bytes) {
+      data: (data) {
+        final bytes = data?.bytes;
         if (bytes == null) {
           return const Center(
             child: Column(
@@ -1131,12 +1133,12 @@ class _StageContentState extends ConsumerState<_StageContent> {
 }
 
 class _ExifOverlay extends ConsumerWidget {
-  const _ExifOverlay({required this.stem});
-  final String stem;
+  const _ExifOverlay({required this.path});
+  final String path;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final exifAsync = ref.watch(exifProvider(stem));
+    final exifAsync = ref.watch(exifProvider(path));
     return exifAsync.when(
       loading: () => const SizedBox.shrink(),
       error: (err, st) => const SizedBox.shrink(),
@@ -1225,45 +1227,16 @@ class _Filmstrip extends ConsumerWidget {
         cacheExtent: 600,
         itemBuilder: (context, i) {
           final pair = state.pairs[i];
-          final flag = state.flags[pair.stem] ?? CullFlag.undecided;
+          final flag = state.flagOf(pair);
           final isCurrent = i == state.index;
 
-          Widget thumb;
-          if (pair.jpg != null) {
-            // JPG pair: use engine ImageCache directly (no byte-LRU).
-            thumb = Image(
-              image: ResizeImage(
-                FileImage(pair.jpg!),
-                width: 128,
-              ),
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              errorBuilder: (ctx, err, st) =>
-                  const Icon(Icons.broken_image, size: 24),
-            );
-          } else {
-            // RAW-only: use byte-LRU thumbnail.
-            final thumbAsync = ref.watch(thumbnailProvider(pair.stem));
-            thumb = thumbAsync.when(
-              loading: () => const Center(
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-              error: (err, st) => const Icon(Icons.broken_image, size: 24),
-              data: (bytes) => bytes != null
-                  ? Image.memory(
-                      bytes,
-                      cacheWidth: 128,
-                      cacheHeight: 128,
-                      fit: BoxFit.cover,
-                      gaplessPlayback: true,
-                    )
-                  : const Icon(Icons.image_not_supported, size: 24),
-            );
-          }
+          final Widget thumb = Image(
+            image: PhotoThumbnail(pair),
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) =>
+                const Icon(Icons.image_not_supported, size: 24),
+          );
 
           final cs = Theme.of(context).colorScheme;
           final borderColor = isCurrent
@@ -1498,12 +1471,14 @@ class _BottomBarState extends ConsumerState<_BottomBar> {
     if (result.path == null) return;
 
     try {
-      final exportResult = await widget.ctrl.export(
-        destinationPath: result.path!,
-        includeJpgs: _includeJpgs,
-      );
+      await ref.read(exportControllerProvider.notifier).run(
+            destination: result.path!,
+            includeJpgs: _includeJpgs,
+            includeSidecars: false,
+          );
 
-      if (!context.mounted) return;
+      final exportResult = ref.read(exportControllerProvider).result;
+      if (!context.mounted || exportResult == null) return;
       final basename = p.basename(exportResult.outputPath);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

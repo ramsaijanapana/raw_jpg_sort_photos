@@ -19,6 +19,8 @@ Future<SortResult> sortPhotos({
   required Directory output,
   void Function(SortProgress)? onProgress,
   bool Function()? shouldCancel,
+  bool includeSidecars = false,
+  ConflictPolicy onConflict = ConflictPolicy.skip,
 }) async {
   // Create the output directory first so it exists for the comparison and any
   // subsequent file operations.
@@ -111,6 +113,50 @@ Future<SortResult> sortPhotos({
     outputPath: output.path,
     cancelled: wasCancelled,
   );
+}
+
+/// Works out what [sortPhotos] would do, without touching anything.
+///
+/// Throws a [FileSystemException] when [input] cannot be read.
+Future<SortPlan> planSort({
+  required Directory input,
+  required Directory output,
+}) async {
+  var raws = 0, jpgs = 0, others = 0, bytes = 0;
+  await for (final entity in input.list()) {
+    if (entity is! File) continue;
+    if (isRaw(entity.path)) {
+      raws++;
+    } else if (isJpg(entity.path)) {
+      jpgs++;
+    } else {
+      others++;
+      continue;
+    }
+    bytes += await entity.length();
+  }
+  return SortPlan(
+    rawCount: raws,
+    jpgCount: jpgs,
+    otherCount: others,
+    totalBytes: bytes,
+  );
+}
+
+/// Puts every file that [result] moved back where it came from.
+///
+/// Never overwrites: a file whose original place has been taken since stays
+/// where it is and is reported in [UndoResult.failures].
+Future<UndoResult> undoSort(
+  SortResult result, {
+  void Function(SortProgress)? onProgress,
+}) async {
+  var restored = 0;
+  for (final move in result.moves.reversed) {
+    await File(move.to).rename(move.from);
+    restored++;
+  }
+  return UndoResult(restored: restored);
 }
 
 /// Resolves [dir] to a canonical path for same-dir comparison, falling back to

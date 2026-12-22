@@ -1,4 +1,8 @@
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
+
+import 'constants.dart';
 
 /// Compact summary of EXIF metadata extracted from a photo.
 class ExifSummary {
@@ -8,6 +12,9 @@ class ExifSummary {
     this.aperture,
     this.iso,
     this.focal,
+    this.lens,
+    this.bias,
+    this.capturedAt,
   });
 
   final String? camera;
@@ -15,6 +22,15 @@ class ExifSummary {
   final String? aperture;
   final String? iso;
   final String? focal;
+
+  /// Lens model, such as `FE 85mm F1.8`.
+  final String? lens;
+
+  /// Exposure compensation, such as `+0.7 EV`. Null when it is zero.
+  final String? bias;
+
+  /// Camera clock time when the photo was taken.
+  final DateTime? capturedAt;
 
   /// Human-readable single line joining non-null parts with ' · '.
   String get line {
@@ -34,6 +50,30 @@ class ExifSummary {
       aperture == null &&
       iso == null &&
       focal == null;
+}
+
+/// Reads the exposure details of the RAW or JPG [file] in a background
+/// isolate, touching only the part of the file that holds them.
+///
+/// Returns null when there are none or the file cannot be read. Never throws.
+Future<ExifSummary?> readExif(File file) {
+  final path = file.path;
+  return Isolate.run(() async {
+    try {
+      final raf = await File(path).open();
+      try {
+        final limit = isRaw(path) ? 512 * 1024 : 256 * 1024;
+        final length = await raf.length();
+        return readExifSummary(
+          await raf.read(length < limit ? length : limit),
+        );
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  });
 }
 
 /// Parses EXIF metadata from [bytes] (JPEG or TIFF-based RAW).

@@ -17,18 +17,22 @@ Future<ExportResult> exportKept({
   required List<PhotoPair> pairs,
   required CullSession session,
   required bool includeJpgs,
+  bool includeSidecars = false,
+  void Function(SortProgress)? onProgress,
+  bool Function()? shouldCancel,
 }) async {
   await destination.create(recursive: true);
 
   int copied = 0;
 
   for (final pair in pairs) {
-    if (session.flagFor(pair.stem) != CullFlag.keep) continue;
+    if (session.flagFor(pair.id) != CullFlag.keep) continue;
 
     // Copy RAW file — skip silently if it no longer exists on disk.
-    if (await pair.raw.exists()) {
-      final rawDest = File(p.join(destination.path, p.basename(pair.raw.path)));
-      await pair.raw.copy(rawDest.path);
+    final raw = pair.raw;
+    if (raw != null && await raw.exists()) {
+      final rawDest = File(p.join(destination.path, p.basename(raw.path)));
+      await raw.copy(rawDest.path);
       copied++;
     }
 

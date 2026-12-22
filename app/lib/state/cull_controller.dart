@@ -1,473 +1,405 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
-import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/cull_session.dart';
-import '../core/exif_reader.dart';
-import '../core/exporter.dart';
 import '../core/models.dart';
-import '../core/raw_preview/raw_preview_extractor.dart';
 import '../core/scanner.dart';
+import '../services/folder_access_service.dart';
 import '../services/prefs_service.dart';
+import 'preview_cache.dart';
+
+export 'preview_cache.dart';
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
 
+/// Which photos the review screen shows.
+enum CullFilter { all, undecided, keep, skip }
+
+/// One large photo, or all of them as a contact sheet.
+enum ReviewLayout { single, sheet }
+
 class CullState {
-  const CullState({
+  CullState({
     this.dir,
     this.pairs = const [],
     this.flags = const {},
     this.index = 0,
-    this.mode = 'jpg',
+    this.source = PhotoSource.jpg,
+    this.filter = CullFilter.all,
+    this.layout = ReviewLayout.single,
+    this.canUndo = false,
     this.loading = false,
     this.error,
+    this.notice,
+    this.saveFailed = false,
   });
 
+  /// The open folder, or null when none is.
   final Directory? dir;
+
+  /// Every photo in the folder, whatever the filter.
   final List<PhotoPair> pairs;
+
+  /// Decisions by [PhotoPair.id]. Undecided photos are absent. May hold
+  /// entries for photos that are no longer in the folder.
   final Map<String, CullFlag> flags;
+
+  /// The current photo, as an index into [pairs].
   final int index;
-  final String mode; // 'jpg' | 'raw'
+
+  final PhotoSource source;
+  final CullFilter filter;
+  final ReviewLayout layout;
+  final bool canUndo;
   final bool loading;
+
+  /// Why the last folder could not be opened. [dir] still names the folder
+  /// that was open before, if there was one.
   final String? error;
+
+  /// Something worth telling the person once, such as recovered decisions.
+  final String? notice;
+
+  /// True while decisions cannot be written to the folder.
+  final bool saveFailed;
 
   CullState copyWith({
     Object? dir = _sentinel,
     List<PhotoPair>? pairs,
     Map<String, CullFlag>? flags,
     int? index,
-    String? mode,
+    PhotoSource? source,
+    CullFilter? filter,
+    ReviewLayout? layout,
+    bool? canUndo,
     bool? loading,
     Object? error = _sentinel,
+    Object? notice = _sentinel,
+    bool? saveFailed,
   }) {
     return CullState(
       dir: dir == _sentinel ? this.dir : dir as Directory?,
       pairs: pairs ?? this.pairs,
       flags: flags ?? this.flags,
       index: index ?? this.index,
-      mode: mode ?? this.mode,
+      source: source ?? this.source,
+      filter: filter ?? this.filter,
+      layout: layout ?? this.layout,
+      canUndo: canUndo ?? this.canUndo,
       loading: loading ?? this.loading,
       error: error == _sentinel ? this.error : error as String?,
+      notice: notice == _sentinel ? this.notice : notice as String?,
+      saveFailed: saveFailed ?? this.saveFailed,
     );
   }
 
   static const _sentinel = Object();
 
-  // Derived
+  // ---- Derived -------------------------------------------------------------
+
   PhotoPair? get currentPair =>
       pairs.isNotEmpty && index < pairs.length ? pairs[index] : null;
 
-  int get keptCount =>
-      flags.values.where((f) => f == CullFlag.keep).length;
+  CullFlag flagOf(PhotoPair photo) => flags[photo.id] ?? CullFlag.undecided;
 
-  int get skipCount =>
-      flags.values.where((f) => f == CullFlag.skip).length;
-
-  int get undecidedCount =>
-      pairs.length - keptCount - skipCount;
-
+  /// Counted over the photos that are here, so decisions left behind by
+  /// deleted photos never skew the totals.
+  late final int keptCount = _count(CullFlag.keep);
+  late final int skipCount = _count(CullFlag.skip);
   int get decidedCount => keptCount + skipCount;
-}
+  int get undecidedCount => pairs.length - decidedCount;
 
-// ---------------------------------------------------------------------------
-// LRU cache helper (byte-budget)
-// ---------------------------------------------------------------------------
+  int _count(CullFlag flag) =>
+      pairs.where((photo) => flagOf(photo) == flag).length;
 
-/// Internal wrapper so a cached `null` (= "no preview available") is a
-/// distinct, remembered value rather than an absent key.
-class LruEntry<V> {
-  const LruEntry(this.value);
-  final V value;
-}
+  int countFor(CullFilter filter) => switch (filter) {
+        CullFilter.all => pairs.length,
+        CullFilter.undecided => undecidedCount,
+        CullFilter.keep => keptCount,
+        CullFilter.skip => skipCount,
+      };
 
-/// A least-recently-used cache bounded by a total byte budget.
-///
-/// [sizeOf] reports the byte cost of a stored value; on every [put] the cache
-/// evicts the oldest entries while the running total exceeds [maxBytes].
-/// Storing a value whose own size exceeds [maxBytes] is tolerated: it is kept
-/// (so a subsequent [get] hits) but everything else is evicted.
-class LruCache<K, V> {
-  LruCache(this.maxBytes, this.sizeOf);
+  bool matchesFilter(PhotoPair photo) => switch (filter) {
+        CullFilter.all => true,
+        CullFilter.undecided => flagOf(photo) == CullFlag.undecided,
+        CullFilter.keep => flagOf(photo) == CullFlag.keep,
+        CullFilter.skip => flagOf(photo) == CullFlag.skip,
+      };
 
-  final int maxBytes;
-  final int Function(V value) sizeOf;
+  /// Indexes into [pairs] of the photos that pass the filter, in order.
+  ///
+  /// The current photo may be missing from it: deciding on a photo can take
+  /// it out of the filter while it is still on screen.
+  late final List<int> visible = [
+    for (var i = 0; i < pairs.length; i++)
+      if (matchesFilter(pairs[i])) i,
+  ];
 
-  final LinkedHashMap<K, LruEntry<V>> _map = LinkedHashMap();
-  final Map<K, int> _sizes = {};
-  int _totalBytes = 0;
-
-  bool containsKey(K key) => _map.containsKey(key);
-
-  /// Returns the cached entry for [key], or null if absent. Note that a present
-  /// entry may itself wrap a `null` value; check [containsKey] to distinguish.
-  LruEntry<V>? get(K key) {
-    final entry = _map.remove(key);
-    if (entry == null) return null;
-    // Re-insert to mark most-recently-used.
-    _map[key] = entry;
-    return entry;
-  }
-
-  void put(K key, V value) {
-    // Remove any existing entry (and reclaim its bytes) first.
-    if (_map.containsKey(key)) {
-      _map.remove(key);
-      _totalBytes -= _sizes.remove(key) ?? 0;
-    }
-
-    final size = sizeOf(value);
-    _map[key] = LruEntry<V>(value);
-    _sizes[key] = size;
-    _totalBytes += size;
-
-    _evictToBudget(protect: key);
-  }
-
-  void _evictToBudget({required K protect}) {
-    while (_totalBytes > maxBytes && _map.length > 1) {
-      final oldest = _map.keys.first;
-      // Never evict the entry we just inserted, even if it alone is oversized.
-      if (oldest == protect) {
-        // Inserted item is the oldest only when it is the sole/over-budget
-        // entry; nothing else to evict.
-        if (_map.length == 1) break;
-        // Move on to the next-oldest by removing and re-adding protect last.
-        final entry = _map.remove(oldest)!;
-        _map[oldest] = entry;
-        continue;
+  /// The nearest visible photo after (or before) [from], or null.
+  int? nextVisible(int from, {bool forward = true}) {
+    if (forward) {
+      for (final i in visible) {
+        if (i > from) return i;
       }
-      _map.remove(oldest);
-      _totalBytes -= _sizes.remove(oldest) ?? 0;
-    }
-  }
-
-  int get totalBytes => _totalBytes;
-  int get length => _map.length;
-}
-
-/// Byte cost of a possibly-null preview entry. A cached `null` (no preview)
-/// still occupies a small constant so the budget arithmetic stays sane.
-int _previewSizeOf(Uint8List? bytes) => bytes?.lengthInBytes ?? 16;
-
-// ---------------------------------------------------------------------------
-// Preview / thumbnail caches (module-level singletons via providers)
-// ---------------------------------------------------------------------------
-
-typedef PreviewKey = ({String stem, String mode});
-
-/// Holds the full-resolution preview LRU keyed by (stem, mode).
-class PreviewCache {
-  final lru = LruCache<PreviewKey, Uint8List?>(32 * 1024 * 1024, _previewSizeOf);
-}
-
-/// Holds the filmstrip thumbnail LRU keyed by stem.
-class ThumbnailCache {
-  final lru = LruCache<String, Uint8List?>(64 * 1024 * 1024, _previewSizeOf);
-}
-
-final previewCacheProvider = Provider<PreviewCache>((_) => PreviewCache());
-final thumbnailCacheProvider = Provider<ThumbnailCache>((_) => ThumbnailCache());
-
-// ---------------------------------------------------------------------------
-// Preview FutureProvider.family (autoDispose — the LRU is the only retention)
-// ---------------------------------------------------------------------------
-
-final previewProvider =
-    FutureProvider.autoDispose.family<Uint8List?, PreviewKey>(
-  (ref, key) async {
-    final cache = ref.read(previewCacheProvider);
-    if (cache.lru.containsKey(key)) {
-      return cache.lru.get(key)!.value;
-    }
-
-    final pair = _lookupPair(ref, key.stem);
-    if (pair == null) return null;
-
-    Uint8List? bytes;
-    if (key.mode == 'jpg' && pair.jpg != null) {
-      bytes = await pair.jpg!.readAsBytes();
     } else {
-      bytes = await extractPreview(pair.raw);
-    }
-
-    cache.lru.put(key, bytes);
-    return bytes;
-  },
-);
-
-// ---------------------------------------------------------------------------
-// Thumbnail FutureProvider.family (autoDispose + own LRU)
-// ---------------------------------------------------------------------------
-
-final thumbnailProvider =
-    FutureProvider.autoDispose.family<Uint8List?, String>(
-  (ref, stem) async {
-    final cache = ref.read(thumbnailCacheProvider);
-    if (cache.lru.containsKey(stem)) {
-      return cache.lru.get(stem)!.value;
-    }
-
-    final pair = _lookupPair(ref, stem);
-    if (pair == null) return null;
-
-    Uint8List? bytes;
-    if (pair.jpg != null) {
-      bytes = await pair.jpg!.readAsBytes();
-    } else {
-      bytes = await extractPreview(pair.raw);
-    }
-
-    cache.lru.put(stem, bytes);
-    return bytes;
-  },
-);
-
-// ---------------------------------------------------------------------------
-// EXIF FutureProvider.family (autoDispose, runs in isolate)
-// ---------------------------------------------------------------------------
-
-/// Provides [ExifSummary?] for a given photo stem.
-/// Reads the JPG bytes if present, else the first 512 KB of the RAW file.
-/// Parsing runs in a separate isolate so the UI thread stays responsive.
-final exifProvider =
-    FutureProvider.autoDispose.family<ExifSummary?, String>(
-  (ref, stem) async {
-    final pair = _lookupPair(ref, stem);
-    if (pair == null) return null;
-
-    Uint8List bytes;
-    if (pair.jpg != null) {
-      bytes = await pair.jpg!.readAsBytes();
-    } else {
-      // Read only first 512 KB for EXIF header parsing.
-      final raf = await pair.raw.open();
-      try {
-        final length = (await pair.raw.length()).clamp(0, 512 * 1024);
-        bytes = await raf.read(length);
-      } finally {
-        await raf.close();
+      for (final i in visible.reversed) {
+        if (i < from) return i;
       }
     }
-
-    return Isolate.run(() => readExifSummary(bytes));
-  },
-);
-
-/// Null-safe lookup of the current pair by stem. Returns null (rather than
-/// throwing) when the stem is no longer present — e.g. during a folder switch.
-PhotoPair? _lookupPair(Ref ref, String stem) {
-  final pairs = ref.read(cullControllerProvider).pairs;
-  for (final p in pairs) {
-    if (p.stem == stem) return p;
+    return null;
   }
-  return null;
 }
 
 // ---------------------------------------------------------------------------
-// CullController Notifier
+// Controller
 // ---------------------------------------------------------------------------
+
+/// How long a decision stays on screen before the next photo appears.
+const advanceDelay = Duration(milliseconds: 120);
+
+const _maxUndo = 200;
 
 class CullController extends Notifier<CullState> {
   Timer? _advanceTimer;
   int _openGeneration = 0;
+  SessionWriter? _writer;
 
-  /// Undo stack: each entry records the stem, previous flag, and index at the
-  /// time of the change. Capped at 50 entries.
-  final List<({String stem, CullFlag prev, int index})> _undoStack = [];
+  final List<({String id, CullFlag previous})> _undoStack = [];
 
   @override
   CullState build() {
     ref.onDispose(() => _advanceTimer?.cancel());
-    return const CullState();
+    return CullState(
+      layout: ref.read(prefsServiceProvider).contactSheet
+          ? ReviewLayout.sheet
+          : ReviewLayout.single,
+    );
   }
 
-  Future<void> openFolder(String path) async {
+  // ---- Opening -------------------------------------------------------------
+
+  /// Opens the folder at [path] and goes to its first undecided photo.
+  Future<void> openFolder(String path) => _open(path);
+
+  /// Reads the open folder again, staying on the current photo. Used after
+  /// its files were moved.
+  Future<void> reload() async {
+    final dir = state.dir;
+    if (dir != null) await _open(dir.path, stayOn: state.currentPair?.id);
+  }
+
+  Future<void> _open(String path, {String? stayOn}) async {
     _advanceTimer?.cancel();
-    final gen = ++_openGeneration;
+    final generation = ++_openGeneration;
+    bool stale() => generation != _openGeneration || !ref.mounted;
 
-    _undoStack.clear();
-    state = state.copyWith(loading: true, error: null);
+    state = state.copyWith(loading: true, error: null, notice: null);
 
+    final dir = Directory(path);
+    final List<PhotoPair> pairs;
+    final CullSession session;
     try {
-      final dir = Directory(path);
-      final pairs = await scanPairs(dir);
-      if (gen != _openGeneration) return;
-      pairs.sort((a, b) => a.stem.compareTo(b.stem));
-      final session = await CullSession.load(dir);
-      if (gen != _openGeneration) return;
-
-      state = state.copyWith(
-        dir: dir,
-        pairs: pairs,
-        flags: Map.unmodifiable(Map<String, CullFlag>.from(session.flags)),
-        index: 0,
-        loading: false,
-        error: null,
-      );
-
-      // Persist the folder path for 'Resume' feature.
-      try {
-        await ref.read(prefsServiceProvider).setLastCullDir(path);
-      } catch (_) {
-        // Prefs failure is non-fatal.
-      }
-
-      _preloadNeighbors(0);
-    } catch (e) {
-      if (gen != _openGeneration) return;
+      await ref.read(folderAccessProvider).restore(path);
+      pairs = await scanPhotos(dir);
+      session = await CullSession.load(dir);
+    } catch (_) {
+      if (stale()) return;
       state = state.copyWith(
         loading: false,
-        error: 'Failed to open folder: $e',
+        error: 'This folder can’t be opened. It may have been moved, or its '
+            'drive may be disconnected.',
       );
+      return;
     }
-  }
+    if (stale()) return;
 
-  /// Undo the last flag change: restores the previous flag and navigates
-  /// back to the affected photo. No-op when the stack is empty.
-  Future<void> undo() async {
-    if (_undoStack.isEmpty) return;
-    // A pending auto-advance from the flag being undone must not fire after
-    // the undo navigates back.
-    _advanceTimer?.cancel();
-    final entry = _undoStack.removeLast();
+    // Another card can hold different photos under the very same paths.
+    ref.read(previewRepositoryProvider).clear();
+    if (stayOn == null) _undoStack.clear();
+    _writer = SessionWriter(dir);
 
-    final newFlags = Map<String, CullFlag>.from(state.flags);
-    if (entry.prev == CullFlag.undecided) {
-      newFlags.remove(entry.stem);
-    } else {
-      newFlags[entry.stem] = entry.prev;
-    }
+    final flags = Map<String, CullFlag>.unmodifiable(session.flags);
+    var index = stayOn == null
+        ? pairs.indexWhere((photo) => !flags.containsKey(photo.id))
+        : pairs.indexWhere((photo) => photo.id == stayOn);
+    if (index < 0) index = 0;
 
     state = state.copyWith(
-      flags: Map.unmodifiable(newFlags),
-      index: entry.index,
+      dir: dir,
+      pairs: List.unmodifiable(pairs),
+      flags: flags,
+      index: index,
+      filter: stayOn == null ? CullFilter.all : null,
+      canUndo: _undoStack.isNotEmpty,
+      loading: false,
+      notice: session.loadIssue,
+      saveFailed: false,
     );
-    await _saveSession();
+
+    try {
+      await ref.read(prefsServiceProvider).setLastCullDir(path);
+    } catch (_) {
+      // Not being able to offer "Resume" next time is no reason to fail.
+    }
   }
 
+  void dismissNotice() => state = state.copyWith(notice: null, error: null);
+
+  // ---- Looking around ------------------------------------------------------
+
+  /// Goes to the photo at [index] in [CullState.pairs].
   void goto(int index) {
     _advanceTimer?.cancel();
     if (state.pairs.isEmpty) return;
-    final clamped = index.clamp(0, state.pairs.length - 1);
-    state = state.copyWith(index: clamped);
-    _preloadNeighbors(clamped);
+    state = state.copyWith(index: index.clamp(0, state.pairs.length - 1));
   }
 
-  void nav(int delta) => goto(state.index + delta);
+  /// Moves [delta] photos along those that pass the filter, stopping at
+  /// either end.
+  void nav(int delta) {
+    var target = state.index;
+    for (var step = 0; step < delta.abs(); step++) {
+      final next = state.nextVisible(target, forward: delta > 0);
+      if (next == null) break;
+      target = next;
+    }
+    goto(target);
+  }
 
-  Future<void> keep() async {
+  void first() => goto(state.visible.firstOrNull ?? state.index);
+
+  void last() => goto(state.visible.lastOrNull ?? state.index);
+
+  /// Shows only the photos matching [filter], moving to the nearest one when
+  /// the current photo is not among them.
+  void setFilter(CullFilter filter) {
     _advanceTimer?.cancel();
-    await _setFlag(CullFlag.keep);
-    _autoAdvance();
+    final next = state.copyWith(filter: filter);
+    final current = next.currentPair;
+    state = current == null || next.matchesFilter(current)
+        ? next
+        : next.copyWith(
+            index: next.nextVisible(next.index) ??
+                next.nextVisible(next.index, forward: false),
+          );
   }
 
-  Future<void> skip() async {
-    _advanceTimer?.cancel();
-    await _setFlag(CullFlag.skip);
-    _autoAdvance();
-  }
-
-  Future<void> unflag() async {
-    await _setFlag(CullFlag.undecided);
-  }
-
-  void toggleMode() {
-    state = state.copyWith(mode: state.mode == 'jpg' ? 'raw' : 'jpg');
-  }
-
-  void setMode(String mode) {
-    state = state.copyWith(mode: mode);
-  }
-
-  Future<ExportResult> export({
-    required String destinationPath,
-    required bool includeJpgs,
-  }) async {
-    final dir = state.dir;
-    if (dir == null) throw StateError('No folder open');
-
-    final session = _buildSession();
-    return exportKept(
-      source: dir,
-      destination: Directory(destinationPath),
-      pairs: state.pairs,
-      session: session,
-      includeJpgs: includeJpgs,
+  void setLayout(ReviewLayout layout) {
+    if (layout == state.layout) return;
+    state = state.copyWith(layout: layout);
+    unawaited(
+      ref
+          .read(prefsServiceProvider)
+          .setContactSheet(layout == ReviewLayout.sheet),
     );
   }
 
-  // -------------------------------------------------------------------------
-  // Internals
-  // -------------------------------------------------------------------------
+  void setSource(PhotoSource source) => state = state.copyWith(source: source);
 
-  Future<void> _setFlag(CullFlag flag) async {
-    final pair = state.currentPair;
-    if (pair == null) return;
+  void toggleSource() => setSource(
+        state.source == PhotoSource.jpg ? PhotoSource.raw : PhotoSource.jpg,
+      );
 
-    // Push undo entry BEFORE mutating.
-    final prev = state.flags[pair.stem] ?? CullFlag.undecided;
-    _undoStack.add((stem: pair.stem, prev: prev, index: state.index));
-    if (_undoStack.length > 50) _undoStack.removeAt(0);
+  // ---- Deciding ------------------------------------------------------------
 
-    final newFlags = Map<String, CullFlag>.from(state.flags);
-    if (flag == CullFlag.undecided) {
-      newFlags.remove(pair.stem);
-    } else {
-      newFlags[pair.stem] = flag;
-    }
+  /// Keeps the current photo, then moves on. Completes once it is saved.
+  Future<void> keep() => _decide(CullFlag.keep);
 
-    state = state.copyWith(flags: Map.unmodifiable(newFlags));
-    await _saveSession();
-  }
+  /// Skips the current photo, then moves on. Completes once it is saved.
+  Future<void> skip() => _decide(CullFlag.skip);
 
-  Future<void> _saveSession() async {
-    final dir = state.dir;
-    if (dir == null) return;
-    final session = _buildSession();
-    await session.save(dir);
-  }
-
-  CullSession _buildSession() {
-    return CullSession(state.flags);
-  }
-
-  void _autoAdvance() {
-    // Advance to next undecided after 120 ms. Any earlier scheduled timer was
-    // cancelled by the caller, so only one advance fires per burst of input.
+  /// Clears the decision on the current photo and stays on it.
+  Future<void> unflag() {
     _advanceTimer?.cancel();
-    _advanceTimer = Timer(const Duration(milliseconds: 120), () {
-      final s = state;
-      if (s.pairs.isEmpty) return;
+    return _setFlag(state.currentPair, CullFlag.undecided);
+  }
 
-      // Find next undecided after current index
-      for (var i = s.index + 1; i < s.pairs.length; i++) {
-        final flag = s.flags[s.pairs[i].stem] ?? CullFlag.undecided;
-        if (flag == CullFlag.undecided) {
-          goto(i);
-          return;
-        }
-      }
-      // No more undecided ahead — stay put (do not wrap)
+  /// Sets the decision for the photo at [index] without going to it.
+  Future<void> setFlagAt(int index, CullFlag flag) =>
+      _setFlag(state.pairs.elementAtOrNull(index), flag);
+
+  /// Takes back the last decision and returns to its photo.
+  Future<void> undo() async {
+    // An auto-advance still pending from the decision being undone must not
+    // fire after going back.
+    _advanceTimer?.cancel();
+    if (_undoStack.isEmpty) return;
+    final entry = _undoStack.removeLast();
+    final index = state.pairs.indexWhere((photo) => photo.id == entry.id);
+
+    state = state.copyWith(
+      flags: _withFlag(entry.id, entry.previous),
+      index: index < 0 ? null : index,
+      canUndo: _undoStack.isNotEmpty,
+    );
+    await _save();
+  }
+
+  Future<void> _decide(CullFlag flag) {
+    final saved = _setFlag(state.currentPair, flag);
+    // Scheduled now, not once the save finishes: on a slow card that could be
+    // after the person has moved on, and would skip a photo.
+    _scheduleAdvance();
+    return saved;
+  }
+
+  Future<void> _setFlag(PhotoPair? photo, CullFlag flag) async {
+    if (photo == null) return;
+    final previous = state.flagOf(photo);
+    if (previous == flag) return;
+
+    _undoStack.add((id: photo.id, previous: previous));
+    if (_undoStack.length > _maxUndo) _undoStack.removeAt(0);
+    state = state.copyWith(flags: _withFlag(photo.id, flag), canUndo: true);
+    await _save();
+  }
+
+  Map<String, CullFlag> _withFlag(String id, CullFlag flag) {
+    final flags = Map<String, CullFlag>.of(state.flags);
+    if (flag == CullFlag.undecided) {
+      flags.remove(id);
+    } else {
+      flags[id] = flag;
+    }
+    return Map.unmodifiable(flags);
+  }
+
+  Future<void> _save() async {
+    final writer = _writer;
+    if (writer == null) return;
+    final saved = await writer.write(state.flags);
+    // Ignore the outcome if another folder was opened meanwhile.
+    if (!ref.mounted || writer != _writer) return;
+    if (state.saveFailed == saved) state = state.copyWith(saveFailed: !saved);
+  }
+
+  void _scheduleAdvance() {
+    // Restarting the timer means a burst of input advances only once.
+    _advanceTimer?.cancel();
+    _advanceTimer = Timer(advanceDelay, () {
+      final next = _afterDeciding(state);
+      if (next != null) goto(next);
     });
   }
 
-  void _preloadNeighbors(int idx) {
-    final pairs = state.pairs;
-    if (pairs.isEmpty) return;
-
-    final mode = state.mode;
-    for (final offset in [-1, 1]) {
-      final ni = idx + offset;
-      if (ni < 0 || ni >= pairs.length) continue;
-      final key = (stem: pairs[ni].stem, mode: mode);
-      // Warm the FutureProvider by reading it (triggers fetch if not cached).
-      ref.read(previewProvider(key));
+  /// Where to go after a decision. While looking through kept or skipped
+  /// photos that is simply the next one; otherwise the next undecided one.
+  static int? _afterDeciding(CullState s) {
+    switch (s.filter) {
+      case CullFilter.keep || CullFilter.skip:
+        return s.nextVisible(s.index);
+      case CullFilter.undecided:
+        return s.nextVisible(s.index) ?? s.visible.firstOrNull;
+      case CullFilter.all:
+        // Stay put at the end rather than jumping back to an earlier gap.
+        for (var i = s.index + 1; i < s.pairs.length; i++) {
+          if (s.flagOf(s.pairs[i]) == CullFlag.undecided) return i;
+        }
+        return null;
     }
   }
 }

@@ -13,6 +13,12 @@ Future<Uint8List?> extractPreview(File rawFile) {
   return Isolate.run(() => _extractPreviewImpl(File(path)));
 }
 
+/// Extracts a small JPEG from [rawFile], big enough for a filmstrip or contact
+/// sheet cell, in a background isolate. Reads as little of the file as it can.
+///
+/// Returns null when the file holds no usable preview.
+Future<Uint8List?> extractThumbnail(File rawFile) => extractPreview(rawFile);
+
 /// The actual extraction logic — runs in the isolate spawned by [extractPreview].
 Future<Uint8List?> _extractPreviewImpl(File rawFile) async {
   final ext = _extensionOf(rawFile.path).toLowerCase();

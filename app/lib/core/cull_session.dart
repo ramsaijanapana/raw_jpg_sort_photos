@@ -16,9 +16,13 @@ const String cullSessionFileName = 'cull_session.json';
 class CullSession {
   final Map<String, CullFlag> _flags;
 
+  /// Set when [load] found a damaged file: a sentence fit to show a person,
+  /// saying what was recovered and where the damaged file was kept.
+  final String? loadIssue;
+
   /// Creates a session, copying [initial] so external mutations of the passed
   /// map do not leak into the session (and vice versa).
-  CullSession([Map<String, CullFlag>? initial])
+  CullSession([Map<String, CullFlag>? initial, this.loadIssue])
       : _flags = Map<String, CullFlag>.from(initial ?? const {});
 
   /// Read-only view of the current flags.
@@ -59,8 +63,8 @@ class CullSession {
   /// Saves the session to [folder]/cull_session.json.
   ///
   /// Only keep/skip flags are written; undecided entries are omitted.
-  /// Failures are silently ignored.
-  Future<void> save(Directory folder) async {
+  /// Never throws; returns false when the file could not be written.
+  Future<bool> save(Directory folder) async {
     try {
       final data = <String, String>{};
       for (final entry in _flags.entries) {
@@ -73,8 +77,9 @@ class CullSession {
       }
       final file = File(p.join(folder.path, cullSessionFileName));
       await file.writeAsString(jsonEncode(data));
+      return true;
     } catch (_) {
-      // Ignore write errors silently
+      return false;
     }
   }
 
@@ -92,4 +97,19 @@ class CullSession {
 
   @override
   String toString() => 'CullSession(${_flags.length} flags)';
+}
+
+/// Saves the decisions for one folder, one write at a time.
+///
+/// Decisions can arrive faster than a slow card can store them. Writes never
+/// overlap, and while one is running only the newest snapshot is kept waiting.
+class SessionWriter {
+  SessionWriter(this.folder);
+
+  final Directory folder;
+
+  /// Saves [flags]. Completes with true once this snapshot, or a newer one,
+  /// is safely on disk, and with false if that failed.
+  Future<bool> write(Map<String, CullFlag> flags) =>
+      CullSession(flags).save(folder);
 }

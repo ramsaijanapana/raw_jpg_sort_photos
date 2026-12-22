@@ -219,7 +219,7 @@ void main() {
       final pair1 = await makePair(stem: 'GOOD', rawExt: '.arw');
       final pair2 = await makePair(stem: 'GONE', rawExt: '.arw');
       // Remove the source for pair2 so its copy must be skipped, not abort all.
-      await pair2.raw.delete();
+      await pair2.raw!.delete();
 
       final session = CullSession({
         'GOOD': CullFlag.keep,

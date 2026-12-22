@@ -1,17 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../state/shell_controller.dart';
 import 'review/review_screen.dart';
 import 'sort/sort_screen.dart';
 
-class AppShell extends StatefulWidget {
+class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key});
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  ConsumerState<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
-  int _selectedIndex = 0;
+class _AppShellState extends ConsumerState<AppShell> {
+  int get _selectedIndex => ref.watch(shellTabProvider).index;
+
+  void _select(int index) =>
+      ref.read(shellTabProvider.notifier).show(ShellTab.values[index]);
 
   static const _destinations = [
     NavigationDestinationConfig(
@@ -27,7 +32,7 @@ class _AppShellState extends State<AppShell> {
   ];
 
   List<Widget> get _pages => [
-        const SortScreen(),
+        SortScreen(active: _selectedIndex == 0),
         ReviewScreen(active: _selectedIndex == 1),
       ];
 
@@ -38,9 +43,7 @@ class _AppShellState extends State<AppShell> {
       // On the Review tab (tab 1), back returns to Sort tab instead.
       canPop: _selectedIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selectedIndex != 0) {
-          setState(() => _selectedIndex = 0);
-        }
+        if (!didPop) _select(0);
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -53,8 +56,7 @@ class _AppShellState extends State<AppShell> {
                   NavigationRail(
                     labelType: NavigationRailLabelType.all,
                     selectedIndex: _selectedIndex,
-                    onDestinationSelected: (i) =>
-                        setState(() => _selectedIndex = i),
+                    onDestinationSelected: _select,
                     destinations: [
                       for (final d in _destinations)
                         NavigationRailDestination(
@@ -83,8 +85,7 @@ class _AppShellState extends State<AppShell> {
             ),
             bottomNavigationBar: NavigationBar(
               selectedIndex: _selectedIndex,
-              onDestinationSelected: (i) =>
-                  setState(() => _selectedIndex = i),
+              onDestinationSelected: _select,
               destinations: [
                 for (final d in _destinations)
                   NavigationDestination(

@@ -7,9 +7,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../../state/sort_controller.dart';
+import '../widgets/folder_drop_target.dart';
 
 class SortScreen extends ConsumerWidget {
-  const SortScreen({super.key});
+  const SortScreen({super.key, this.active = true});
+
+  /// Whether this screen is in front (see [FolderDropTarget.enabled]).
+  final bool active;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -49,7 +53,7 @@ class SortScreen extends ConsumerWidget {
                 _FolderPickCard(
                   inputPath: state.inputPath,
                   onTap: sorting ? null : () => ctrl.pickInput(),
-                  onDropPath: sorting ? null : (path) => ctrl.setInput(path),
+                  onDropPath: sorting ? null : (path) => ctrl.dropInput(path),
                 ),
                 const SizedBox(height: 20),
 
@@ -442,7 +446,7 @@ class _StatusCard extends StatelessWidget {
         // No idle card — show nothing.
         return const SizedBox.shrink();
 
-      case SortPhase.sorting:
+      case SortPhase.sorting || SortPhase.undoing || SortPhase.undone:
         return const SizedBox.shrink();
 
       case SortPhase.done:
