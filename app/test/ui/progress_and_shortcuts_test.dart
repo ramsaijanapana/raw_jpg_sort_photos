@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,9 +27,10 @@ void main() {
     }
   });
 
-  // Progress bar: 6-pair folder, 2 decided → '2 / 6 decided' visible;
-  // LinearProgressIndicator value 2/6.
-  testWidgets('bottom bar shows progress and decided count', (tester) async {
+  // Progress: 6 photos, 2 decided → the filters count what is left and what
+  // was decided how, and the shoot map says which photo this is.
+  testWidgets('shows progress and decided counts', (tester) async {
+    final semantics = tester.ensureSemantics();
     final tmp = Directory.systemTemp.createTempSync('progress_test_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     for (var i = 1; i <= 6; i++) {
@@ -68,14 +68,14 @@ void main() {
     });
     await tester.pump(const Duration(milliseconds: 150));
 
-    // Expect '2 / 6 decided' text in bottom bar.
-    expect(find.text('2 / 6 decided'), findsOneWidget);
+    expect(find.bySemanticsLabel('To decide, 4 photos'), findsOneWidget);
+    expect(find.bySemanticsLabel('Kept, 1 photo'), findsOneWidget);
+    expect(find.bySemanticsLabel('Skipped, 1 photo'), findsOneWidget);
 
-    // Expect LinearProgressIndicator with value 2/6 ≈ 0.333.
-    final indicator = tester.widget<LinearProgressIndicator>(
-      find.byType(LinearProgressIndicator),
-    );
-    expect(indicator.value, closeTo(2.0 / 6.0, 0.001));
+    ctrl.goto(4);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('5 / 6'), findsOneWidget);
+    semantics.dispose();
   });
 
   // Shift+/ opens shortcuts dialog.
@@ -112,8 +112,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     // Assert dialog is visible with at least one binding row.
-    expect(find.text('Keyboard Shortcuts'), findsOneWidget);
+    expect(find.text('Keyboard shortcuts'), findsWidgets);
     // Check for one of the binding labels.
-    expect(find.textContaining('Navigate'), findsOneWidget);
+    expect(find.text('Next photo'), findsOneWidget);
   });
 }

@@ -1,1564 +1,368 @@
-import 'dart:io';
-import 'dart:ui' as ui;
+import 'dart:async';
 
-import 'package:desktop_drop/desktop_drop.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
-import '../../core/models.dart';
 import '../../services/file_pick_service.dart';
-import '../../services/prefs_service.dart';
+import '../../services/folder_access_service.dart';
 import '../../state/cull_controller.dart';
-import '../../state/export_controller.dart';
+import '../theme.dart';
+import '../widgets/folder_drop_target.dart';
+import 'contact_sheet.dart';
+import 'details_bar.dart';
+import 'export_dialog.dart';
+import 'filmstrip.dart';
+import 'folder_menu.dart';
+import 'review_messages.dart';
+import 'review_shortcuts.dart';
+import 'review_state.dart';
+import 'shoot_map.dart';
+import 'stage.dart';
+import 'stage_images.dart';
+import 'stage_zoom.dart';
+import 'start_view.dart';
+import 'top_bar.dart';
 
-// ---------------------------------------------------------------------------
-// Palette constants
-// ---------------------------------------------------------------------------
-
-const _keepColor = Color(0xFF3DBE7B);
-const _skipColor = Color(0xFFE0564F);
-
-// ---------------------------------------------------------------------------
-// Shared image provider helper (spec §1.4)
-// ---------------------------------------------------------------------------
-
-ImageProvider stageProvider(Uint8List bytes, int cacheWidth) =>
-    ResizeImage(MemoryImage(bytes), width: cacheWidth);
-
-// ---------------------------------------------------------------------------
-// Root screen
-// ---------------------------------------------------------------------------
-
-class ReviewScreen extends ConsumerWidget {
+/// Where a shoot is gone through photo by photo, to keep or skip each one.
+class ReviewScreen extends ConsumerStatefulWidget {
   const ReviewScreen({super.key, this.active = true});
 
-  /// Whether this page is the one currently shown by the shell's
-  /// IndexedStack. Drives keyboard-focus acquisition.
+  /// False while the other tab of the app is shown. The screen stays alive
+  /// then, but must not react to keys and dropped folders.
   final bool active;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final darkScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF4F8EF7),
-      brightness: Brightness.dark,
-    );
-
-    return Theme(
-      data: ThemeData(
-        colorScheme: darkScheme,
-        useMaterial3: true,
-      ),
-      child: _ReviewBody(active: active),
-    );
-  }
+  ConsumerState<ReviewScreen> createState() => _ReviewScreenState();
 }
 
-// ---------------------------------------------------------------------------
-// Body
-// ---------------------------------------------------------------------------
+class _ReviewScreenState extends ConsumerState<ReviewScreen> {
+  /// Why the folder that was just picked or dropped can't be used.
+  String? _warning;
 
-class _ReviewBody extends ConsumerStatefulWidget {
-  const _ReviewBody({required this.active});
-
-  final bool active;
-
-  @override
-  ConsumerState<_ReviewBody> createState() => _ReviewBodyState();
-}
-
-class _ReviewBodyState extends ConsumerState<_ReviewBody> {
-  final _filmstripController = ScrollController();
-  final _shortcutFocus = FocusNode(debugLabel: 'review-shortcuts');
-  static const double _itemExtent = 68.0;
-
-  // Key to reach _StageState for zoom toggle from keyboard
-  final _stageKey = GlobalKey<_StageState>();
-
-  // The stage reports its actual decode cacheWidth here so the neighbor
-  // precache uses the IDENTICAL ResizeImage key (window width != stage width).
-  final ValueNotifier<int?> _stageCacheWidth = ValueNotifier(null);
-
-  bool _showExif = true;
+  late final _folderActions = FolderActions(
+    open: _open,
+    pick: _pick,
+    readAgain: _readAgain,
+  );
 
   @override
   void initState() {
     super.initState();
-    _claimFocusIfActive();
-    // Load persisted showExif preference.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      try {
-        final prefs = ref.read(prefsServiceProvider);
-        setState(() => _showExif = prefs.showExif);
-      } catch (_) {}
+    // Another card can hold different photos under the very same paths.
+    ref.listenManual(cullControllerProvider.select((s) => s.pairs), (_, _) {
+      ref
+        ..invalidate(previewProvider)
+        ..invalidate(exifProvider);
     });
   }
 
-  @override
-  void didUpdateWidget(_ReviewBody oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) _claimFocusIfActive();
+  Future<void> _open(String path) async {
+    if (!await _mayLeave()) return;
+    setState(() => _warning = null);
+    await ref.read(cullControllerProvider.notifier).openFolder(path);
   }
 
-  /// The shell keeps pages alive in an IndexedStack, so autofocus alone is
-  /// unreliable: claim keyboard focus post-frame whenever this page becomes
-  /// the visible one (the node must be attached before requestFocus works).
-  void _claimFocusIfActive() {
-    if (!widget.active) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.active) _shortcutFocus.requestFocus();
-    });
+  Future<void> _pick() async {
+    final picked = await ref
+        .read(filePickServiceProvider)
+        .pickDirectory(title: 'Open a folder of photos');
+    if (mounted) await _openIfUsable(picked);
   }
 
-  @override
-  void dispose() {
-    _stageCacheWidth.dispose();
-    _shortcutFocus.dispose();
-    _filmstripController.dispose();
-    super.dispose();
+  Future<void> _drop(String path) async {
+    final checked = await FilePickService.checkFolder(path);
+    if (!mounted) return;
+    if (checked.path != null) {
+      await ref.read(folderAccessProvider).remember(path);
+    }
+    if (mounted) await _openIfUsable(checked);
   }
 
-  void _scrollFilmstripTo(int index) {
-    if (!_filmstripController.hasClients) return;
-    final viewport = _filmstripController.position.viewportDimension;
-    final offset =
-        (index * _itemExtent) - (viewport / 2 - _itemExtent / 2);
-    _filmstripController.animateTo(
-      offset.clamp(0.0, _filmstripController.position.maxScrollExtent),
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOut,
-    );
+  Future<void> _openIfUsable(PickResult result) async {
+    final path = result.path;
+    if (path != null) return _open(path);
+    setState(() => _warning = result.warning);
   }
 
-  void _showShortcutsDialog(BuildContext context) {
-    showDialog<void>(
+  Future<void> _readAgain() async {
+    if (!await _mayLeave()) return;
+    await ref.read(cullControllerProvider.notifier).reload();
+  }
+
+  /// Asks before giving up decisions that exist nowhere but on this screen.
+  Future<bool> _mayLeave() async {
+    final state = ref.read(cullControllerProvider);
+    if (!state.saveFailed) return true;
+    final leave = await showDialog<bool>(
       context: context,
-      builder: (_) => const _ShortcutsDialog(),
-    );
-  }
-
-  void _toggleExif() {
-    final newVal = !_showExif;
-    setState(() => _showExif = newVal);
-    try {
-      ref.read(prefsServiceProvider).setShowExif(newVal);
-    } catch (_) {}
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final state = ref.watch(cullControllerProvider);
-    final ctrl = ref.read(cullControllerProvider.notifier);
-    final size = MediaQuery.sizeOf(context);
-    final isWide = size.width >= 720;
-
-    // Keep the filmstrip aligned with the current index regardless of what
-    // triggered the change (keyboard, swipe, tap, or auto-advance).
-    // Also reset the stage transform on index change.
-    ref.listen(
-      cullControllerProvider.select((s) => s.index),
-      (prev, next) {
-        _scrollFilmstripTo(next);
-        _stageKey.currentState?.resetTransform();
-      },
-    );
-
-    // Decoded precache for neighbors when index changes.
-    ref.listen(
-      cullControllerProvider.select((s) => s.index),
-      (prev, next) {
-        final pairs = state.pairs;
-        if (pairs.isEmpty) return;
-        // Capture context-dependent values before entering async code.
-        final size = MediaQuery.sizeOf(context);
-        final dpr = MediaQuery.devicePixelRatioOf(context);
-        // Must match the stage's decode width exactly or the precache misses.
-        final cw = _stageCacheWidth.value ?? (size.width * dpr).round();
-        for (final offset in [1, 2, -1]) {
-          final ni = next + offset;
-          if (ni < 0 || ni >= pairs.length) continue;
-          final key = previewPathFor(pairs[ni], state.source);
-          ref.read(previewProvider(key).future).then((data) {
-            if (data == null) return;
-            final bytes = data.bytes;
-            if (!mounted) return;
-            // ignore: use_build_context_synchronously
-            precacheImage(stageProvider(bytes, cw), context);
-          });
-        }
-      },
-    );
-
-    Future<void> doOpenFolder() async {
-      final svc = ref.read(filePickServiceProvider);
-      final result = await svc.pickDirectory(
-        title: 'Open photo folder',
-      );
-      if (result.path != null) {
-        await ctrl.openFolder(result.path!);
-      }
-    }
-
-    return SafeArea(
-      child: Scaffold(
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        body: _KeyboardHandler(
-          focusNode: _shortcutFocus,
-          onNav: ctrl.nav,
-          onKeep: ctrl.keep,
-          onSkip: ctrl.skip,
-          onUnflag: () => ctrl.unflag(),
-          onToggleMode: () => ctrl.toggleSource(),
-          onFirst: () => ctrl.goto(0),
-          onLast: () => ctrl.goto(state.pairs.length - 1),
-          onUndo: ctrl.undo,
-          onToggleZoom: () => _stageKey.currentState?.toggleZoom(null),
-          onToggleExif: _toggleExif,
-          onShowShortcuts: () => _showShortcutsDialog(context),
-          child: Column(
-            children: [
-              // Top bar
-              _TopBar(
-                state: state,
-                isWide: isWide,
-                onOpenFolder: doOpenFolder,
-              ),
-
-              // Main stage
-              Expanded(
-                child: _Stage(
-                  key: _stageKey,
-                  state: state,
-                  isWide: isWide,
-                  ctrl: ctrl,
-                  onOpenFolder: doOpenFolder,
-                  showExif: _showExif,
-                  cacheWidthSink: _stageCacheWidth,
-                ),
-              ),
-
-              // Filmstrip
-              _Filmstrip(
-                state: state,
-                controller: _filmstripController,
-                itemExtent: _itemExtent,
-                onTap: ctrl.goto,
-              ),
-
-              // Bottom bar
-              _BottomBar(
-                state: state,
-                isWide: isWide,
-                ctrl: ctrl,
-                onShowShortcuts: () => _showShortcutsDialog(context),
-              ),
-            ],
+      builder: (context) => AlertDialog(
+        title: const Text('Give up your latest decisions?'),
+        content: Text(
+          'They could not be saved in ${p.basename(state.dir!.path)} and will '
+          'be lost.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Give them up'),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Shortcuts dialog
-// ---------------------------------------------------------------------------
-
-class _ShortcutsDialog extends StatelessWidget {
-  const _ShortcutsDialog();
-
-  @override
-  Widget build(BuildContext context) {
-    const bindings = [
-      ('← / →', 'Navigate photos'),
-      ('↑ / K', 'Keep'),
-      ('↓ / X', 'Skip'),
-      ('U', 'Unflag'),
-      ('Z / Ctrl+Z', 'Undo'),
-      ('R', 'JPG ⇄ RAW'),
-      ('Space', 'Zoom 100%'),
-      ('I', 'Toggle EXIF overlay'),
-      ('Home / End', 'First / Last'),
-      ('? (Shift+/)', 'Show this help'),
-    ];
-
-    return AlertDialog(
-      title: const Text('Keyboard Shortcuts'),
-      content: SizedBox(
-        width: 320,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (key, desc) in bindings)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 120,
-                      child: Text(
-                        key,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                    Expanded(child: Text(desc)),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Keyboard shortcuts wrapper
-// ---------------------------------------------------------------------------
-
-class _KeyboardHandler extends StatelessWidget {
-  const _KeyboardHandler({
-    required this.child,
-    required this.focusNode,
-    required this.onNav,
-    required this.onKeep,
-    required this.onSkip,
-    required this.onUnflag,
-    required this.onToggleMode,
-    required this.onFirst,
-    required this.onLast,
-    required this.onUndo,
-    required this.onToggleZoom,
-    required this.onToggleExif,
-    required this.onShowShortcuts,
-  });
-
-  final Widget child;
-  final FocusNode focusNode;
-  final void Function(int) onNav;
-  final VoidCallback onKeep;
-  final VoidCallback onSkip;
-  final VoidCallback onUnflag;
-  final VoidCallback onToggleMode;
-  final VoidCallback onFirst;
-  final VoidCallback onLast;
-  final VoidCallback onUndo;
-  final VoidCallback onToggleZoom;
-  final VoidCallback onToggleExif;
-  final VoidCallback onShowShortcuts;
-
-  @override
-  Widget build(BuildContext context) {
-    // CallbackShortcuts must be the ANCESTOR of the focused node: key events
-    // bubble up from the primary focus through its ancestors, so the inverse
-    // nesting (Focus outside CallbackShortcuts) never receives any event.
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => onNav(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowRight): () => onNav(1),
-        const SingleActivator(LogicalKeyboardKey.arrowUp): onKeep,
-        const SingleActivator(LogicalKeyboardKey.keyK): onKeep,
-        const SingleActivator(LogicalKeyboardKey.arrowDown): onSkip,
-        const SingleActivator(LogicalKeyboardKey.keyX): onSkip,
-        const SingleActivator(LogicalKeyboardKey.keyU): onUnflag,
-        const SingleActivator(LogicalKeyboardKey.keyR): onToggleMode,
-        const SingleActivator(LogicalKeyboardKey.home): onFirst,
-        const SingleActivator(LogicalKeyboardKey.end): onLast,
-        // Undo: Z, Ctrl+Z, Meta+Z
-        const SingleActivator(LogicalKeyboardKey.keyZ): onUndo,
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): onUndo,
-        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): onUndo,
-        // Space: toggle zoom
-        const SingleActivator(LogicalKeyboardKey.space): onToggleZoom,
-        // I: toggle EXIF overlay
-        const SingleActivator(LogicalKeyboardKey.keyI): onToggleExif,
-        // Shift+/ (?) — show shortcuts
-        const SingleActivator(LogicalKeyboardKey.slash, shift: true):
-            onShowShortcuts,
-      },
-      child: Focus(
-        focusNode: focusNode,
-        autofocus: true,
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: focusNode.requestFocus,
-          child: child,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Top bar
-// ---------------------------------------------------------------------------
-
-class _TopBar extends ConsumerWidget {
-  const _TopBar({
-    required this.state,
-    required this.isWide,
-    required this.onOpenFolder,
-  });
-
-  final CullState state;
-  final bool isWide;
-  final VoidCallback onOpenFolder;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final pair = state.currentPair;
-
-    final isVeryNarrow = MediaQuery.sizeOf(context).width < 400;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 48),
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: isWide ? 12 : (isVeryNarrow ? 4 : 8),
-          vertical: 4,
-        ),
-        child: Row(
-          children: [
-            // Filename
-            if (pair != null) ...[
-              Flexible(
-                child: Text(
-                  pair.stem,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              // The pair chip is decorative; drop it on narrow widths so the
-              // controls fit.
-              if (isWide) ...[
-                const SizedBox(width: 8),
-                _PairChip(hasJpg: pair.jpg != null),
-              ],
-            ] else
-              Flexible(
-                child: Text(
-                  'No folder open',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            const Spacer(),
-
-            // Counter (hidden on narrow widths to avoid overflow)
-            if (isWide && state.pairs.isNotEmpty) ...[
-              Text(
-                '${state.index + 1} / ${state.pairs.length}',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(width: 12),
-            ],
-
-            // Mode toggle (compact sizing to avoid overflow on narrow screens).
-            if (isVeryNarrow)
-              // Under 400px: icon-only toggle to save horizontal space.
-              _ModeToggleCompact(
-                mode: state.source.name,
-                onChanged: (m) =>
-                    ref.read(cullControllerProvider.notifier).setSource(PhotoSource.values.byName(m)),
-              )
-            else
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'jpg', label: Text('JPG')),
-                  ButtonSegment(value: 'raw', label: Text('RAW')),
-                ],
-                selected: {state.source.name},
-                onSelectionChanged: (s) =>
-                    ref.read(cullControllerProvider.notifier).setSource(PhotoSource.values.byName(s.first)),
-                style: SegmentedButton.styleFrom(
-                  padding: EdgeInsets.zero,
-                  minimumSize: const Size(36, 30),
-                  maximumSize: const Size(120, 36),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-
-            // Open folder: full button on wide, compact icon on narrow.
-            if (isWide)
-              FilledButton(
-                onPressed: onOpenFolder,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(100, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: const Text('Open Folder'),
-              )
-            else
-              IconButton.filled(
-                onPressed: onOpenFolder,
-                tooltip: 'Open Folder',
-                iconSize: 18,
-                visualDensity: VisualDensity.compact,
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(32, 32),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  padding: const EdgeInsets.all(4),
-                ),
-                icon: const Icon(Icons.folder_open),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Compact mode toggle shown at very narrow widths (<400px).
-/// Shows the current mode as text on a small FilledButton.
-class _ModeToggleCompact extends StatelessWidget {
-  const _ModeToggleCompact({
-    required this.mode,
-    required this.onChanged,
-  });
-
-  final String mode;
-  final void Function(String) onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final isJpg = mode == 'jpg';
-    return GestureDetector(
-      onTap: () => onChanged(isJpg ? 'raw' : 'jpg'),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.secondaryContainer,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          isJpg ? 'JPG' : 'RAW',
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            fontWeight: FontWeight.bold,
-            color: Theme.of(context).colorScheme.onSecondaryContainer,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PairChip extends StatelessWidget {
-  const _PairChip({required this.hasJpg});
-
-  final bool hasJpg;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: hasJpg
-            ? cs.secondaryContainer
-            : const Color(0xFFFFB300).withValues(alpha: 0.3),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(
-        hasJpg ? 'RAW + JPG' : 'RAW only',
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: hasJpg ? cs.onSecondaryContainer : const Color(0xFFFFB300),
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Stage
-// ---------------------------------------------------------------------------
-
-class _Stage extends ConsumerStatefulWidget {
-  const _Stage({
-    super.key,
-    required this.state,
-    required this.isWide,
-    required this.ctrl,
-    required this.onOpenFolder,
-    this.showExif = true,
-    this.cacheWidthSink,
-  });
-
-  final CullState state;
-  final bool isWide;
-  final CullController ctrl;
-  final VoidCallback onOpenFolder;
-  final bool showExif;
-
-  /// Reports the decode cacheWidth actually used by the stage so callers can
-  /// precache with an identical ResizeImage key.
-  final ValueNotifier<int?>? cacheWidthSink;
-
-  @override
-  ConsumerState<_Stage> createState() => _StageState();
-}
-
-class _StageState extends ConsumerState<_Stage>
-    with SingleTickerProviderStateMixin {
-  final _transformController = TransformationController();
-  late final AnimationController _animController;
-  Animation<Matrix4>? _animation;
-
-  /// Cached position from onDoubleTapDown for the subsequent onDoubleTap.
-  Offset? _doubleTapLocalPos;
-
-  /// Native image size, resolved once via ImageStreamListener.
-  Size? _nativeImageSize;
-
-  /// Whether the image is effectively un-zoomed; only then should the
-  /// horizontal-swipe navigation gesture be active (otherwise pan-while-zoomed
-  /// would be hijacked as a swipe).
-  bool _atRest = true;
-
-  bool _dropHovering = false;
-
-  bool get _isDesktop =>
-      !kIsWeb && (Platform.isLinux || Platform.isMacOS || Platform.isWindows);
-
-  void _handleStageDrop(DropDoneDetails details) {
-    final files = details.files;
-    if (files.isEmpty) return;
-    final first = files.first.path;
-    final dir = Directory(first);
-    final folderPath = dir.existsSync() ? first : p.dirname(first);
-    ref.read(cullControllerProvider.notifier).openFolder(folderPath);
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _animController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 150),
-    );
-    _transformController.addListener(_onTransform);
-  }
-
-  void _onTransform() {
-    final scale = _transformController.value.getMaxScaleOnAxis();
-    final atRest = scale <= 1.05;
-    if (atRest != _atRest) {
-      setState(() => _atRest = atRest);
-    }
-  }
-
-  @override
-  void dispose() {
-    _animController.dispose();
-    _transformController.removeListener(_onTransform);
-    _transformController.dispose();
-    super.dispose();
-  }
-
-  /// Reset transform to identity (called when navigating to another photo).
-  void resetTransform() {
-    _animController.stop();
-    _animation = null;
-    _transformController.value = Matrix4.identity();
-    _nativeImageSize = null;
-    _sizeResolvedFor = null;
-  }
-
-  /// Toggle between fit and 100% zoom, optionally centered on [focalPoint]
-  /// in widget-local coordinates.
-  void toggleZoom(Offset? focalPoint) {
-    final currentScale = _transformController.value.getMaxScaleOnAxis();
-    if (currentScale > 1.05) {
-      // Return to identity (fit view).
-      _animateTo(Matrix4.identity());
-    } else {
-      // Zoom to 100%: 1 image pixel = 1 device pixel.
-      _zoomTo100(focalPoint);
-    }
-  }
-
-  void _zoomTo100(Offset? focalPoint) {
-    final nativeSize = _nativeImageSize;
-    if (nativeSize == null) {
-      // Image size not known yet; just do a 2x zoom centered.
-      _animateTo(Matrix4.diagonal3Values(2.0, 2.0, 1.0));
-      return;
-    }
-
-    final renderBox = context.findRenderObject() as RenderBox?;
-    if (renderBox == null) return;
-    final stageSize = renderBox.size;
-
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-
-    // Scale at which image currently fits the stage.
-    final fitScaleX = stageSize.width / nativeSize.width;
-    final fitScaleY = stageSize.height / nativeSize.height;
-    final fitScale = fitScaleX < fitScaleY ? fitScaleX : fitScaleY;
-
-    // The image is displayed at fitScale logical px per image px, i.e.
-    // fitScale * dpr device px per image px. For 1 image px = 1 device px the
-    // widget transform must contribute the remaining factor.
-    final targetScale = (1 / (fitScale * dpr)).clamp(1.0, 8.0);
-    if (targetScale <= 1.05) return; // already at/above 100% in fit view
-
-    // Center of the stage in widget coords.
-    final stageCenter = Offset(stageSize.width / 2, stageSize.height / 2);
-    final focal = focalPoint ?? stageCenter;
-
-    // Build the target matrix: scale around focal point.
-    // translate(focal) · scale(targetScale) · translate(-focal)
-    final matrix = Matrix4.identity()
-      ..setEntry(0, 3, focal.dx * (1 - targetScale))
-      ..setEntry(1, 3, focal.dy * (1 - targetScale))
-      ..setEntry(0, 0, targetScale)
-      ..setEntry(1, 1, targetScale);
-
-    _animateTo(matrix);
-  }
-
-  void _animateTo(Matrix4 target) {
-    _animController.stop();
-    _animation = Matrix4Tween(
-      begin: _transformController.value,
-      end: target,
-    ).animate(CurvedAnimation(
-      parent: _animController,
-      curve: Curves.easeOut,
-    ));
-    _animation!.addListener(() {
-      _transformController.value = _animation!.value;
-    });
-    _animController.forward(from: 0);
-  }
-
-  /// Resolves the TRUE native size of the image from its encoded bytes via
-  /// ImageDescriptor (header parse only — no full decode, no stream listener).
-  /// Resolving from the ResizeImage-bounded provider would report the
-  /// downsampled decode size and break the 100% zoom math.
-  Uint8List? _sizeResolvedFor;
-  Future<void> _resolveImageSize(Uint8List bytes) async {
-    if (identical(_sizeResolvedFor, bytes)) return;
-    _sizeResolvedFor = bytes;
-    try {
-      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      final size =
-          Size(descriptor.width.toDouble(), descriptor.height.toDouble());
-      descriptor.dispose();
-      buffer.dispose();
-      if (mounted && identical(_sizeResolvedFor, bytes)) {
-        setState(() => _nativeImageSize = size);
-      }
-    } catch (_) {
-      // Size stays unknown; zoom falls back to 2x.
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final state = widget.state;
-    final isWide = widget.isWide;
-    final ctrl = widget.ctrl;
-    final pair = state.currentPair;
-    final flag = pair != null
-        ? (state.flagOf(pair))
-        : CullFlag.undecided;
-
-    final stageWidget = LayoutBuilder(
-      builder: (context, constraints) {
-        final stageW = constraints.maxWidth;
-        final dpr = MediaQuery.devicePixelRatioOf(context);
-        widget.cacheWidthSink?.value = (stageW * dpr).round();
-
-        return Container(
-          color: Theme.of(context).colorScheme.surfaceContainerLowest,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Stack(
-              children: [
-                // Main content
-                _StageContent(
-                  state: state,
-                  stageWidth: stageW,
-                  devicePixelRatio: dpr,
-                  isWide: isWide,
-                  ctrl: ctrl,
-                  transformController: _transformController,
-                  atRest: _atRest,
-                  onDoubleTapDown: (pos) => _doubleTapLocalPos = pos,
-                  onDoubleTap: () => toggleZoom(_doubleTapLocalPos),
-                  onImageResolved: _resolveImageSize,
-                  onOpenFolder: widget.onOpenFolder,
-                  showExif: widget.showExif,
-                ),
-
-                // Left flag stripe
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    width: 5,
-                    color: pair == null
-                        ? Colors.transparent
-                        : flag == CullFlag.keep
-                        ? _keepColor
-                        : flag == CullFlag.skip
-                        ? _skipColor
-                        : Colors.transparent,
-                  ),
-                ),
-
-                // Flag badge
-                if (pair != null && flag != CullFlag.undecided)
-                  Positioned(
-                    top: 12,
-                    left: 16,
-                    child: _FlagBadge(flag: flag),
-                  ),
-
-                // Narrow: swipe (only when un-zoomed) and floating buttons
-                if (!isWide && pair != null && _atRest)
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onHorizontalDragEnd: (details) {
-                        final v = details.primaryVelocity ?? 0;
-                        if (v < -200) ctrl.nav(1);
-                        if (v > 200) ctrl.nav(-1);
-                      },
-                    ),
-                  ),
-                if (!isWide && pair != null)
-                  Positioned(
-                    bottom: 16,
-                    left: 0,
-                    right: 0,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        FilledButton(
-                          onPressed: () => ctrl.keep(),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _keepColor,
-                            foregroundColor: Colors.white,
-                          ),
-                          child: const Text('Keep'),
-                        ),
-                        const SizedBox(width: 16),
-                        FilledButton(
-                          onPressed: () => ctrl.skip(),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _skipColor,
-                            foregroundColor: Colors.white,
-                          ),
-                          child: const Text('Skip'),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                // EXIF overlay pill (bottom-left)
-                if (pair != null && widget.showExif)
-                  _ExifOverlay(path: pair.primary.path),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-
-    Widget content;
-    if (isWide) {
-      content = Row(
-        children: [
-          // Left chevron
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: IconButton.filledTonal(
-              tooltip: 'Previous (←)',
-              icon: const Icon(Icons.chevron_left),
-              onPressed:
-                  state.index > 0 ? () => ctrl.nav(-1) : null,
-            ),
-          ),
-
-          // Stage area
-          Expanded(
-            child: Container(
-              margin: const EdgeInsets.all(8),
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: stageWidget,
-            ),
-          ),
-
-          // Right chevron
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: IconButton.filledTonal(
-              tooltip: 'Next (→)',
-              icon: const Icon(Icons.chevron_right),
-              onPressed:
-                  state.pairs.isNotEmpty && state.index < state.pairs.length - 1
-                      ? () => ctrl.nav(1)
-                      : null,
-            ),
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Stay here'),
           ),
         ],
-      );
-    } else {
-      content = Container(
-        margin: const EdgeInsets.all(8),
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: stageWidget,
-      );
-    }
+      ),
+    );
+    return mounted && (leave ?? false);
+  }
 
-    if (!_isDesktop) return content;
+  void _export() => showExportDialog(context, ref);
 
-    return Stack(
-      children: [
-        DropTarget(
-          onDragEntered: (_) => setState(() => _dropHovering = true),
-          onDragExited: (_) => setState(() => _dropHovering = false),
-          onDragDone: (details) {
-            setState(() => _dropHovering = false);
-            _handleStageDrop(details);
-          },
-          child: content,
-        ),
-        if (_dropHovering)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: Container(
-                margin: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.primary,
-                    width: 2,
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                  color: Theme.of(context)
-                      .colorScheme
-                      .primary
-                      .withValues(alpha: 0.08),
+  void _showShortcuts() => showReviewShortcuts(
+        context,
+        ref.read(cullControllerProvider).layout,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final photos = ref.watch(cullControllerProvider.select((s) => s.pairs));
+    final compact = MediaQuery.sizeOf(context).width < compactWidth;
+    return FolderDropTarget(
+      message: 'Drop a folder to review its photos',
+      onFolder: _drop,
+      enabled: widget.active && (ModalRoute.isCurrentOf(context) ?? true),
+      child: Material(
+        color: AppColors.base,
+        child: SafeArea(
+          child: Column(
+            children: [
+              if (photos.isNotEmpty) ...[
+                ReviewTopBar(
+                  compact: compact,
+                  folderActions: _folderActions,
+                  onExport: _export,
+                  onShortcuts: _showShortcuts,
                 ),
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Text(
-                      'Drop folder to review',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
+                const _BarEdge(),
+              ],
+              ReviewMessages(
+                compact: compact,
+                warning: _warning,
+                onDismissWarning: () => setState(() => _warning = null),
+              ),
+              Expanded(
+                child: photos.isEmpty
+                    ? StartView(_folderActions)
+                    : _Photos(
+                        // Nothing about the photos of one folder holds for
+                        // those of another.
+                        key: ObjectKey(photos),
+                        active: widget.active,
+                        compact: compact,
+                        onExport: _export,
+                        onShortcuts: _showShortcuts,
                       ),
-                    ),
-                  ),
-                ),
               ),
-            ),
+            ],
           ),
-      ],
-    );
-  }
-}
-
-class _StageContent extends ConsumerStatefulWidget {
-  const _StageContent({
-    required this.state,
-    required this.stageWidth,
-    required this.devicePixelRatio,
-    required this.isWide,
-    required this.ctrl,
-    required this.transformController,
-    required this.atRest,
-    required this.onDoubleTapDown,
-    required this.onDoubleTap,
-    required this.onImageResolved,
-    required this.onOpenFolder,
-    this.showExif = true,
-  });
-
-  final CullState state;
-  final double stageWidth;
-  final double devicePixelRatio;
-  final bool isWide;
-  final CullController ctrl;
-  final TransformationController transformController;
-  final bool atRest;
-  final void Function(Offset) onDoubleTapDown;
-  final VoidCallback onDoubleTap;
-  final void Function(Uint8List) onImageResolved;
-  final VoidCallback onOpenFolder;
-  final bool showExif;
-
-  @override
-  ConsumerState<_StageContent> createState() => _StageContentState();
-}
-
-class _StageContentState extends ConsumerState<_StageContent> {
-  // Track whether we are zoomed to decide full-res vs bounded decode.
-  // We read atRest from the parent via widget.atRest.
-
-  @override
-  Widget build(BuildContext context) {
-    final pair = widget.state.currentPair;
-
-    if (pair == null && !widget.state.loading) {
-      // Check prefs for a saved folder.
-      PrefsService? prefs;
-      try {
-        prefs = ref.read(prefsServiceProvider);
-      } catch (_) {
-        prefs = null;
-      }
-      final savedPath = prefs?.lastCullDirIfExists;
-
-      if (savedPath != null) {
-        return Center(
-          child: _ResumePrompt(
-            savedPath: savedPath,
-            onResume: () =>
-                ref.read(cullControllerProvider.notifier).openFolder(savedPath),
-            onOpenFolder: widget.onOpenFolder,
-          ),
-        );
-      }
-      return const Center(
-        child: Text(
-          'Open a folder to start reviewing',
-          style: TextStyle(color: Colors.white54),
-        ),
-      );
-    }
-
-    if (widget.state.loading || pair == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    final key = previewPathFor(pair, widget.state.source);
-    final previewAsync = ref.watch(previewProvider(key));
-
-    return previewAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(
-        child: Text(
-          'Preview error: $e',
-          style: const TextStyle(color: Colors.red),
         ),
       ),
-      data: (data) {
-        final bytes = data?.bytes;
-        if (bytes == null) {
-          return const Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.image_not_supported, color: Colors.white38, size: 48),
-                SizedBox(height: 8),
-                Text(
-                  'No preview available',
-                  style: TextStyle(color: Colors.white38),
-                ),
-              ],
-            ),
-          );
-        }
-
-        final cacheWidth = (widget.stageWidth * widget.devicePixelRatio).round();
-
-        // Use full-res decode when zoomed, bounded decode when at rest.
-        final ImageProvider provider = widget.atRest
-            ? stageProvider(bytes, cacheWidth)
-            : MemoryImage(bytes);
-
-        // Resolve native image size once for zoom calculations.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            widget.onImageResolved(bytes);
-          }
-        });
-
-        return GestureDetector(
-          onDoubleTapDown: (details) =>
-              widget.onDoubleTapDown(details.localPosition),
-          onDoubleTap: widget.onDoubleTap,
-          child: InteractiveViewer(
-            transformationController: widget.transformController,
-            maxScale: 8,
-            child: Center(
-              child: Image(
-                image: provider,
-                gaplessPlayback: true,
-                fit: BoxFit.contain,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }
 
-class _ExifOverlay extends ConsumerWidget {
-  const _ExifOverlay({required this.path});
-  final String path;
+/// The line under the top bar. Moves while another folder is being read.
+class _BarEdge extends ConsumerWidget {
+  const _BarEdge();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final exifAsync = ref.watch(exifProvider(path));
-    return exifAsync.when(
-      loading: () => const SizedBox.shrink(),
-      error: (err, st) => const SizedBox.shrink(),
-      data: (summary) {
-        if (summary == null || summary.line.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        return Positioned(
-          left: 12,
-          bottom: 12,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              summary.line,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: Colors.white,
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _FlagBadge extends StatelessWidget {
-  const _FlagBadge({required this.flag});
-
-  final CullFlag flag;
-
-  @override
-  Widget build(BuildContext context) {
-    final isKeep = flag == CullFlag.keep;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: (isKeep ? _keepColor : _skipColor).withValues(alpha: 0.75),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(
-        isKeep ? '✓ KEEP' : '✗ SKIP',
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-          fontSize: 12,
-          letterSpacing: 0.5,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Filmstrip
-// ---------------------------------------------------------------------------
-
-class _Filmstrip extends ConsumerWidget {
-  const _Filmstrip({
-    required this.state,
-    required this.controller,
-    required this.itemExtent,
-    required this.onTap,
-  });
-
-  final CullState state;
-  final ScrollController controller;
-  final double itemExtent;
-  final void Function(int) onTap;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (state.pairs.isEmpty) return const SizedBox(height: 92);
-
+    final loading = ref.watch(cullControllerProvider.select((s) => s.loading));
     return SizedBox(
-      height: 92,
-      child: ListView.builder(
-        controller: controller,
-        scrollDirection: Axis.horizontal,
-        itemCount: state.pairs.length,
-        itemExtent: itemExtent,
-        // ignore: deprecated_member_use
-        cacheExtent: 600,
-        itemBuilder: (context, i) {
-          final pair = state.pairs[i];
-          final flag = state.flagOf(pair);
-          final isCurrent = i == state.index;
-
-          final Widget thumb = Image(
-            image: PhotoThumbnail(pair),
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) =>
-                const Icon(Icons.image_not_supported, size: 24),
-          );
-
-          final cs = Theme.of(context).colorScheme;
-          final borderColor = isCurrent
-              ? cs.primary
-              : flag == CullFlag.keep
-              ? _keepColor
-              : flag == CullFlag.skip
-              ? _skipColor
-              : cs.outlineVariant;
-
-          final flagName = flag == CullFlag.keep
-              ? 'keep'
-              : flag == CullFlag.skip
-              ? 'skip'
-              : 'undecided';
-
-          Widget item = Semantics(
-            button: true,
-            selected: isCurrent,
-            label: '${pair.stem}, $flagName',
-            child: Column(
-              children: [
-                GestureDetector(
-                  onTap: () => onTap(i),
-                  child: Container(
-                    width: 64,
-                    height: 64,
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: borderColor, width: 2),
-                    ),
-                    child: ClipRect(child: thumb),
-                  ),
-                ),
-                Text(
-                  pair.stem,
-                  style: Theme.of(context).textTheme.labelSmall,
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                ),
-              ],
-            ),
-          );
-
-          if (flag == CullFlag.skip) {
-            item = Opacity(opacity: 0.45, child: item);
-          }
-
-          return item;
-        },
-      ),
+      height: 2,
+      child: loading
+          ? const LinearProgressIndicator(semanticsLabel: 'Reading the folder')
+          : const Align(alignment: Alignment.topCenter, child: Divider()),
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// Bottom bar
-// ---------------------------------------------------------------------------
-
-class _BottomBar extends ConsumerStatefulWidget {
-  const _BottomBar({
-    required this.state,
-    required this.isWide,
-    required this.ctrl,
-    required this.onShowShortcuts,
+/// The photos of the open folder, one by one or as a contact sheet.
+class _Photos extends ConsumerStatefulWidget {
+  const _Photos({
+    super.key,
+    required this.active,
+    required this.compact,
+    required this.onExport,
+    required this.onShortcuts,
   });
 
-  final CullState state;
-  final bool isWide;
-  final CullController ctrl;
-  final VoidCallback onShowShortcuts;
+  final bool active;
+  final bool compact;
+  final VoidCallback onExport;
+  final VoidCallback onShortcuts;
 
   @override
-  ConsumerState<_BottomBar> createState() => _BottomBarState();
+  ConsumerState<_Photos> createState() => _PhotosState();
 }
 
-class _BottomBarState extends ConsumerState<_BottomBar> {
-  bool _includeJpgs = true;
+class _PhotosState extends ConsumerState<_Photos> {
+  final _stage = GlobalKey<StageState>();
+  final _sheet = GlobalKey<ContactSheetState>();
+  final _zoom = StageZoom();
+  late final _images = StageImages(
+    (path, onChange) => ref.listenManual(
+      previewProvider(path),
+      (_, preview) => onChange(preview),
+      fireImmediately: true,
+    ),
+  );
+
+  /// Whether no photo passes the filter.
+  late bool _nothingToShow =
+      ref.read(cullControllerProvider.select((s) => s.visible.isEmpty));
+  Timer? _decisionShown;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual(
+      cullControllerProvider.select(
+        (s) => (
+          filter: s.filter,
+          nothing: s.visible.isEmpty,
+          hidden: s.currentPair != null && !s.matchesFilter(s.currentPair!),
+        ),
+      ),
+      (before, now) => _onFiltered(
+        decided: before?.filter == now.filter,
+        nothing: now.nothing,
+        currentHidden: now.hidden,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _decisionShown?.cancel();
+    _images.dispose();
+    _zoom.dispose();
+    super.dispose();
+  }
+
+  /// A decision can take the current photo, or even the last one, out of the
+  /// filter. It stays up for as long as any decision is shown before the
+  /// screen moves on.
+  void _onFiltered({
+    required bool decided,
+    required bool nothing,
+    required bool currentHidden,
+  }) {
+    _decisionShown?.cancel();
+    void update() {
+      if (nothing != _nothingToShow) setState(() => _nothingToShow = nothing);
+    }
+
+    if (!currentHidden || !decided) return update();
+    // Leaves the first word to the controller, which goes on by itself.
+    _decisionShown = Timer(
+      advanceDelay + const Duration(milliseconds: 20),
+      () {
+        update();
+        final state = ref.read(cullControllerProvider);
+        // On a single photo a decision can be looked at and changed even at
+        // the end of the filter. The sheet no longer has that photo.
+        if (state.layout == ReviewLayout.sheet) {
+          ref.read(cullControllerProvider.notifier).setFilter(state.filter);
+        }
+      },
+    );
+  }
+
+  /// Whether the photo that a decision would be about can be seen.
+  bool get _photoInSight {
+    final state = ref.read(cullControllerProvider);
+    final photo = state.currentPair;
+    return photo != null &&
+        !_nothingToShow &&
+        (state.layout == ReviewLayout.single || state.matchesFilter(photo));
+  }
+
+  void _onAction(ReviewAction action) {
+    final controller = ref.read(cullControllerProvider.notifier);
+    switch (action) {
+      case ReviewAction.previous:
+        controller.nav(-1);
+      case ReviewAction.next:
+        controller.nav(1);
+      case ReviewAction.rowUp:
+        _sheet.currentState?.moveRows(-1);
+      case ReviewAction.rowDown:
+        _sheet.currentState?.moveRows(1);
+      case ReviewAction.first:
+        controller.first();
+      case ReviewAction.last:
+        controller.last();
+      case ReviewAction.keep:
+        if (_photoInSight) controller.keep();
+      case ReviewAction.skip:
+        if (_photoInSight) controller.skip();
+      case ReviewAction.clear:
+        if (_photoInSight) controller.unflag();
+      case ReviewAction.undo:
+        controller.undo();
+      case ReviewAction.open:
+        if (_photoInSight) controller.setLayout(ReviewLayout.single);
+      case ReviewAction.zoom:
+        _stage.currentState?.toggleZoom();
+      case ReviewAction.holdZoom:
+        if (_photoInSight) _zoom.hold = !_zoom.hold;
+      case ReviewAction.switchFile:
+        // With only one file there is nothing to see of a switch, which would
+        // then come as a surprise on the next photo.
+        final photo = ref.read(cullControllerProvider).currentPair;
+        if (_photoInSight && photo!.isPair) controller.toggleSource();
+      case ReviewAction.exposure:
+        ref.read(showExposureProvider.notifier).toggle();
+      case ReviewAction.switchLayout:
+        final single =
+            ref.read(cullControllerProvider).layout == ReviewLayout.single;
+        controller.setLayout(single ? ReviewLayout.sheet : ReviewLayout.single);
+      case ReviewAction.help:
+        widget.onShortcuts();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final state = widget.state;
-    final cs = Theme.of(context).colorScheme;
-    final theme = Theme.of(context);
-    final total = state.pairs.length;
-    final decided = state.decidedCount;
-    final isNarrow = MediaQuery.sizeOf(context).width < 400;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // Progress bar on top edge (hidden when no folder open)
-        if (total > 0)
-          LinearProgressIndicator(
-            value: total > 0 ? decided / total : 0.0,
-            minHeight: 2,
-          ),
-
-        ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Row(
-              children: [
-                // Compact flag chips + decided text (all in one Flexible so
-                // they shrink/clip before the right-hand controls are pushed off).
-                // FittedBox scales content down if the available width is smaller
-                // than the natural width of the tally row.
-                Flexible(
-                  child: total > 0
-                      ? FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _FlagChip(
-                                icon: '✓',
-                                count: state.keptCount,
-                                color: _keepColor,
-                              ),
-                              const SizedBox(width: 3),
-                              _FlagChip(
-                                icon: '✗',
-                                count: state.skipCount,
-                                color: _skipColor,
-                              ),
-                              const SizedBox(width: 3),
-                              _FlagChip(
-                                icon: '·',
-                                count: state.undecidedCount,
-                                color: cs.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                '$decided / $total decided',
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  color: cs.onSurfaceVariant,
-                                  fontFeatures: const [
-                                    ui.FontFeature.tabularFigures()
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-
-                // Keyboard shortcuts button (hidden on very narrow screens)
-                if (!isNarrow)
-                  IconButton(
-                    icon: const Icon(Icons.keyboard_alt_outlined),
-                    tooltip: 'Keyboard shortcuts (?)',
-                    iconSize: 20,
-                    visualDensity: VisualDensity.compact,
-                    style: IconButton.styleFrom(
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      minimumSize: const Size(32, 32),
-                      padding: const EdgeInsets.all(4),
-                    ),
-                    onPressed: widget.onShowShortcuts,
-                  ),
-
-                // Include JPGs control:
-                // - very narrow (<400px): FilterChip with compact label
-                // - medium (400-720px): checkbox only (no label)
-                // - wide (≥720px): checkbox + label
-                if (isNarrow)
-                  FilterChip(
-                    label: const Text('+ JPGs'),
-                    selected: _includeJpgs,
-                    onSelected: (v) => setState(() => _includeJpgs = v),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: EdgeInsets.zero,
-                  )
-                else if (widget.isWide) ...[
-                  Checkbox(
-                    value: _includeJpgs,
-                    onChanged: (v) => setState(() => _includeJpgs = v ?? true),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  Text('Also copy JPGs', style: theme.textTheme.bodySmall),
-                  const SizedBox(width: 4),
-                ] else ...[
-                  Checkbox(
-                    value: _includeJpgs,
-                    onChanged: (v) => setState(() => _includeJpgs = v ?? true),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                ],
-
-                const SizedBox(width: 2),
-
-                FilledButton(
-                  onPressed: state.keptCount == 0 ? null : () => _doExport(context),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(60, 32),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: Text(
-                    widget.isWide ? 'Export Kept →' : 'Export →',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+    final compact = widget.compact;
+    final single = ref.watch(
+      cullControllerProvider.select((s) => s.layout == ReviewLayout.single),
     );
-  }
-
-  Future<void> _doExport(BuildContext context) async {
-    final svc = ref.read(filePickServiceProvider);
-    final result = await svc.pickDirectory(title: 'Export kept photos to…');
-
-    if (!context.mounted) return;
-
-    if (result.warning != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.warning!)),
-      );
-      return;
-    }
-
-    if (result.path == null) return;
-
-    try {
-      await ref.read(exportControllerProvider.notifier).run(
-            destination: result.path!,
-            includeJpgs: _includeJpgs,
-            includeSidecars: false,
-          );
-
-      final exportResult = ref.read(exportControllerProvider).result;
-      if (!context.mounted || exportResult == null) return;
-      final basename = p.basename(exportResult.outputPath);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Copied ${exportResult.copied} files → $basename'),
-        ),
-      );
-    } catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Export failed: $e')),
-      );
-    }
-  }
-}
-
-class _FlagChip extends StatelessWidget {
-  const _FlagChip({
-    required this.icon,
-    required this.count,
-    required this.color,
-  });
-
-  final String icon;
-  final int count;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(8),
+    // On a phone held sideways the height is better spent on the photo.
+    final roomForFilmstrip = MediaQuery.sizeOf(context).height >= 480;
+    return ReviewKeyboard(
+      active: widget.active,
+      onAction: _onAction,
+      child: Column(
+        children: [
+          Expanded(
+            child: _nothingToShow
+                ? NothingToShow(onExport: widget.onExport)
+                : single
+                    ? Stage(key: _stage, zoom: _zoom, images: _images)
+                    : ContactSheet(key: _sheet, compact: compact),
+          ),
+          if (!_nothingToShow) DetailsBar(compact: compact),
+          ShootMap(compact: compact),
+          // Stays when it is empty, so that the map does not move from one
+          // filter to the next.
+          if (single && roomForFilmstrip) Filmstrip(compact: compact),
+          const SizedBox(height: 8),
+        ],
       ),
-      child: Text(
-        '$icon$count',
-        style: TextStyle(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Empty-state Resume button
-// ---------------------------------------------------------------------------
-
-/// Shown in the stage when no folder is open but a previously saved folder
-/// exists on disk. Displayed inline via the stage empty content.
-class _ResumePrompt extends ConsumerWidget {
-  const _ResumePrompt({
-    required this.savedPath,
-    required this.onResume,
-    required this.onOpenFolder,
-  });
-
-  final String savedPath;
-  final VoidCallback onResume;
-  final VoidCallback onOpenFolder;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final baseName = p.basename(savedPath);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        FilledButton.icon(
-          onPressed: onResume,
-          icon: const Icon(Icons.history),
-          label: Text('Resume $baseName'),
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton(
-          onPressed: onOpenFolder,
-          child: const Text('Open Folder…'),
-        ),
-      ],
     );
   }
 }

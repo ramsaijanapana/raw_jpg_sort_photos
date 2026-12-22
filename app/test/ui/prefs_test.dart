@@ -19,7 +19,8 @@ void main() {
     }
   });
 
-  // When saved dir exists on disk → Resume button shown above Open Folder.
+  // When saved dir exists on disk → Resume button shown above the button for
+  // any other folder.
   testWidgets('Review empty state shows Resume button for saved dir',
       (tester) async {
     final tmp = Directory.systemTemp.createTempSync('resume_test_');
@@ -52,8 +53,8 @@ void main() {
     expect(find.textContaining('Resume'), findsOneWidget);
     expect(find.textContaining(baseName), findsOneWidget);
 
-    // Open Folder button should also be visible below.
-    expect(find.text('Open Folder…'), findsOneWidget);
+    // The way to any other folder should also be visible below.
+    expect(find.text('Open another folder'), findsOneWidget);
   });
 
   // Tapping Resume loads the pairs (uses runAsync for real I/O).
