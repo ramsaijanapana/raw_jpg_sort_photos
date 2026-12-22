@@ -7,8 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
 import '../../state/cull_controller.dart';
 import '../theme.dart';
+import '../widgets/middle_ellipsis.dart';
 import 'decision_look.dart';
-import 'photo_name.dart';
 import 'review_state.dart';
 import 'thumbnail.dart';
 
@@ -275,7 +275,7 @@ class _CellState extends ConsumerState<_Cell> {
                       height: caption,
                       child: Align(
                         alignment: Alignment.bottomCenter,
-                        child: PhotoName(
+                        child: MiddleEllipsis(
                           photo.id,
                           style: DataText.small.copyWith(
                             color: current ? AppColors.ink : AppColors.inkMuted,

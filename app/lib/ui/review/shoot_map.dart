@@ -6,9 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models.dart';
 import '../../state/cull_controller.dart';
+import '../counts.dart';
 import '../theme.dart';
 import 'decision_look.dart';
-import 'wording.dart';
 
 /// The whole shoot on one strip, from the first photo to the last.
 ///

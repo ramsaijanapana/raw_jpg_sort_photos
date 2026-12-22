@@ -34,38 +34,65 @@ class MiddleEllipsis extends StatelessWidget {
     if (MediaQuery.boldTextOf(context)) {
       style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
     }
-    final painter = TextPainter(
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      maxLines: 1,
-    );
-    bool fits(String candidate) {
-      painter
-        ..text = TextSpan(text: candidate, style: style)
-        ..layout();
-      return painter.width <= width;
+    TextPainter layOut(String text) => TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        )..layout();
+    double widthOf(String text) {
+      final painter = layOut(text);
+      final width = painter.width;
+      painter.dispose();
+      return width;
     }
 
+    final whole = layOut(text);
     try {
-      if (fits(text)) return text;
+      if (whole.width <= width) return text;
 
-      // The most characters that fit, with twice as many kept at the end.
-      final characters = text.characters;
-      String keeping(int count) =>
-          '${characters.take(count ~/ 3)}…'
-          '${characters.takeLast(count - count ~/ 3)}';
-      var low = 0, high = characters.length - 1;
+      final characters = text.characters.toList();
+      final offsets = [0];
+      for (final character in characters) {
+        offsets.add(offsets.last + character.length);
+      }
+      // Read off the whole text. To lay out every candidate instead takes
+      // long enough to be felt while a sheet full of names scrolls.
+      double widthBetween(int from, int to) => whole
+          .getBoxesForSelection(
+            TextSelection(baseOffset: offsets[from], extentOffset: offsets[to]),
+          )
+          .fold(0, (sum, box) => sum + box.right - box.left);
+
+      // Twice as many characters are kept at the end as at the start.
+      final length = characters.length;
+      String keeping(int count) => [
+            ...characters.take(count ~/ 3),
+            '…',
+            ...characters.skip(length - count + count ~/ 3),
+          ].join();
+      final room = width - widthOf('…');
+      bool fits(int count) =>
+          widthBetween(0, count ~/ 3) +
+              widthBetween(length - count + count ~/ 3, length) <=
+          room;
+
+      var low = 0, high = length - 1;
       while (low < high) {
         final middle = (low + high + 1) ~/ 2;
-        if (fits(keeping(middle))) {
+        if (fits(middle)) {
           low = middle;
         } else {
           high = middle - 1;
         }
       }
+      // Next to the ellipsis a letter can take up a little more than before.
+      while (low > 0 && widthOf(keeping(low)) > width) {
+        low--;
+      }
       return keeping(low);
     } finally {
-      painter.dispose();
+      whole.dispose();
     }
   }
 }

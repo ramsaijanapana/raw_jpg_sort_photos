@@ -4,10 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
 import '../../core/models.dart';
 import '../../state/cull_controller.dart';
+import '../counts.dart';
 import '../theme.dart';
 import 'decision_look.dart';
 import 'folder_menu.dart';
-import 'wording.dart';
 
 /// Which folder is open, which of its photos are shown and how, and the way
 /// out: exporting the kept ones.
@@ -197,7 +197,7 @@ class _FilterTab extends ConsumerWidget {
       button: true,
       selected: selected,
       inMutuallyExclusiveGroup: true,
-      label: '${filter.label}, ${counted(count, 'photo')}',
+      label: '${filter.label}, ${countOf(count, 'photo')}',
       child: InkWell(
         onTap: () =>
             ref.read(cullControllerProvider.notifier).setFilter(filter),
@@ -248,7 +248,7 @@ class FilterMenu extends ConsumerWidget {
     return Semantics(
       container: true,
       button: true,
-      label: '${filter.label}, ${counted(count, 'photo')}',
+      label: '${filter.label}, ${countOf(count, 'photo')}',
       child: PopupMenuButton<CullFilter>(
         tooltip: 'Choose which photos to show',
         position: PopupMenuPosition.under,

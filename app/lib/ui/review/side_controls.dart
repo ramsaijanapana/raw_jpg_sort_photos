@@ -6,9 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
 import '../../state/cull_controller.dart';
 import '../theme.dart';
+import '../widgets/middle_ellipsis.dart';
 import 'details_bar.dart';
 import 'folder_menu.dart';
-import 'photo_name.dart';
 import 'top_bar.dart';
 
 /// The photos with every control beside them, for a window with little height
@@ -161,7 +161,8 @@ class _Details extends ConsumerWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (lines > 0) PhotoName(photo.id),
+              if (lines > 0)
+                MiddleEllipsis(photo.id, style: DataText.medium),
               if (lines > 1)
                 PhotoFacts(photo, showFiles: showFiles, lines: lines - 1),
             ],

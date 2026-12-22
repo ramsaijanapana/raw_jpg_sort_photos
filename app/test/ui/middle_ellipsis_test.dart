@@ -58,6 +58,29 @@ void main() {
     );
   });
 
+  testWidgets('shows as much as there is room for', (tester) async {
+    for (final name in [
+      '2024-09-12 Wedding at the old lighthouse DSC04207.ARW',
+      'שלום עולם תמונות מהחתונה 0042.JPG',
+    ]) {
+      for (final width in [90.0, 130.0, 170.0]) {
+        final shown = await shownOf(tester, name, width);
+        expect(shown, contains('…'));
+        // As many characters as this, with the ellipsis among them, and then
+        // one more.
+        final kept = shown.characters.length;
+        final longer = '${name.characters.take(kept ~/ 3)}…'
+            '${name.characters.takeLast(kept - kept ~/ 3)}';
+        final painter = TextPainter(
+          text: TextSpan(text: longer, style: DataText.medium),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        expect(painter.width, greaterThan(width), reason: '$shown in $width');
+        painter.dispose();
+      }
+    }
+  });
+
   testWidgets('still has the whole text to offer', (tester) async {
     const name = '2024-09-12 Wedding at the old lighthouse DSC04207.ARW';
     await shownOf(tester, name, 160);

@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/cull_controller.dart';
+import '../counts.dart';
 import '../theme.dart';
 import '../widgets/message_banner.dart';
 import 'top_bar.dart';
-import 'wording.dart';
 
 /// Shows only the kept photos, beginning with the first.
 void lookThroughKept(CullController controller) => controller

@@ -10,11 +10,11 @@ import '../../services/folder_access_service.dart';
 import '../../services/prefs_service.dart';
 import '../../state/cull_controller.dart';
 import '../../state/export_controller.dart';
+import '../counts.dart';
 import '../theme.dart';
 import '../widgets/message_banner.dart';
+import '../widgets/middle_ellipsis.dart';
 import 'folder_menu.dart';
-import 'photo_name.dart';
-import 'wording.dart';
 
 /// Copies the kept photos somewhere else, in one dialog from the choice to the
 /// outcome.
@@ -153,7 +153,7 @@ class _ChoiceState extends ConsumerState<_Choice> {
         ?.copyWith(color: AppColors.inkMuted);
 
     return _Step(
-      title: 'Export ${counted(_kept.length, 'kept photo')}',
+      title: 'Export ${countOf(_kept.length, 'kept photo')}',
       content: [
         if (problem != null) ...[
           MessageBanner(message: problem, tone: MessageTone.problem),
@@ -168,7 +168,7 @@ class _ChoiceState extends ConsumerState<_Choice> {
           const SizedBox(height: 8),
           _Option(
             label: 'Include the matching JPGs',
-            detail: counted(matchingJpgs, 'file'),
+            detail: countOf(matchingJpgs, 'file'),
             value: _jpgs,
             onChanged: (value) {
               setState(() => _jpgs = value);
@@ -190,7 +190,7 @@ class _ChoiceState extends ConsumerState<_Choice> {
         if (edits > 0)
           _Option(
             label: 'Include the XMP edits',
-            detail: counted(edits, 'file'),
+            detail: countOf(edits, 'file'),
             value: _sidecars,
             onChanged: (value) {
               setState(() => _sidecars = value);
@@ -292,22 +292,21 @@ class _ProgressState extends ConsumerState<_Progress> {
               fraction == null ? null : '${(fraction * 100).round()}%',
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: progress == null
-                  ? const Text('', style: DataText.medium)
-                  : PhotoName(progress.fileName),
-            ),
-            if (progress != null) ...[
-              const SizedBox(width: 16),
-              Text(
-                '${formatCount(progress.current)} of '
-                '${counted(progress.total, 'file')}',
-                style: DataText.medium.copyWith(color: AppColors.inkMuted),
-              ),
-            ],
-          ],
+        Text(
+          progress == null
+              ? ''
+              : '${formatCount(progress.current)} of '
+                  '${countOf(progress.total, 'file')}',
+          style: DataText.medium,
+        ),
+        // The dialog asks for the height of what is in it before it knows the
+        // width, and a shortened name has no answer to that.
+        SizedBox(
+          height: lineHeightIn(context, DataText.medium),
+          child: MiddleEllipsis(
+            progress?.fileName ?? '',
+            style: DataText.medium.copyWith(color: AppColors.inkMuted),
+          ),
         ),
       ],
       actions: [
@@ -376,26 +375,26 @@ class _Outcome extends ConsumerWidget {
               if (copied > 0 || alreadyThere == 0)
                 _Line(
                   Icons.file_copy_outlined,
-                  '${counted(copied, 'file')} copied to $folder',
+                  '${countOf(copied, 'file')} copied to $folder',
                 ),
               if (alreadyThere > 0)
                 _Line(
                   Icons.done_all,
-                  '${counted(alreadyThere, 'file')} '
+                  '${countOf(alreadyThere, 'file')} '
                   '${alreadyThere == 1 ? 'was' : 'were'} already '
                   '${copied > 0 ? 'there' : 'in $folder'}',
                 ),
               if (result.renamed > 0)
                 _Line(
                   Icons.drive_file_rename_outline,
-                  '${counted(result.renamed, 'photo')} got a number at the end '
+                  '${countOf(result.renamed, 'photo')} got a number at the end '
                   'of the name, because a different photo there has the same '
                   'name',
                 ),
               if (failed > 0)
                 _Line(
                   Icons.warning_amber_rounded,
-                  '${counted(failed, 'file')} could not be copied',
+                  '${countOf(failed, 'file')} could not be copied',
                   color: AppColors.sun,
                 ),
             ],

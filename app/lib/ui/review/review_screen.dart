@@ -60,17 +60,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     readAgain: _readAgain,
   );
 
-  @override
-  void initState() {
-    super.initState();
-    // Another card can hold different photos under the very same paths.
-    ref.listenManual(cullControllerProvider.select((s) => s.pairs), (_, _) {
-      ref
-        ..invalidate(previewProvider)
-        ..invalidate(exifProvider);
-    });
-  }
-
   Future<void> _open(String path) async {
     if (!await _mayLeave()) return;
     setState(() => _warning = null);

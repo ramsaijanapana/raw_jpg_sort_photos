@@ -1,21 +1,15 @@
-import 'package:flutter/material.dart' show DefaultMaterialLocalizations;
 import 'package:path/path.dart' as p;
 
 import '../../core/models.dart';
 import '../../state/sort_controller.dart';
+import '../counts.dart';
 import 'sort_status.dart';
+
+export '../counts.dart';
 
 // ---------------------------------------------------------------------------
 // Counts, sizes and names
 // ---------------------------------------------------------------------------
-
-/// `12,408`.
-String formatCount(int count) =>
-    const DefaultMaterialLocalizations().formatDecimal(count);
-
-/// `1 photo`, `810 photos`.
-String countOf(int count, String noun) =>
-    '${formatCount(count)} ${_for(count, noun, '${noun}s')}';
 
 String photos(int count) => countOf(count, 'photo');
 String files(int count) => countOf(count, 'file');

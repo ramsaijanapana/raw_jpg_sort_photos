@@ -427,10 +427,10 @@ void main() {
     File(p.join(folder.path, 'A_VERY_LONG_NAME_FROM_A_CLIENT_0042.JPG'))
         .writeAsBytesSync([0]);
     await ReviewTester.pump(tester, folder: folder, size: _phones.first);
-    final end = find.text('ENT_0042');
-    expect(end, findsOneWidget);
+    final name = find.textContaining(RegExp(r'^A_.*….*_0042$'));
+    expect(name, findsOneWidget);
     expect(
-      tester.getRect(end).right,
+      tester.getRect(name).right,
       lessThan(tester.getRect(find.text('JPG only')).left),
     );
   });

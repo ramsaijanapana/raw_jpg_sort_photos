@@ -8,8 +8,8 @@ import '../../core/models.dart';
 import '../../state/cull_controller.dart';
 import '../theme.dart';
 import '../widgets/key_cap.dart';
+import '../widgets/middle_ellipsis.dart';
 import 'decision_look.dart';
-import 'photo_name.dart';
 import 'review_state.dart';
 import 'top_bar.dart';
 
@@ -100,7 +100,7 @@ class _Details extends ConsumerWidget {
           ConstrainedBox(
             constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.6),
             // Unlike the stem, the id also tells apart two photos of one name.
-            child: PhotoName(photo.id),
+            child: MiddleEllipsis(photo.id, style: DataText.medium),
           ),
           if (toggle) const SourceToggle() else const SizedBox(width: 16),
           Expanded(child: PhotoFacts(photo, showFiles: !toggle)),
