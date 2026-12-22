@@ -158,7 +158,7 @@ class FolderDrawing extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(left: _contentIndent, top: 12),
                 child: Text(
-                  'Each frame stands for ${photos(grid.photosPerFrame)}',
+                  'Each frame stands for ${files(grid.photosPerFrame)}',
                   style: DataText.small.copyWith(color: AppColors.inkFaint),
                 ),
               ),
@@ -207,11 +207,11 @@ class _Subfolder extends StatelessWidget {
         label: switch (fill) {
           null => name,
           _ when isPartial =>
-            '$name, ${formatCount(fill.count)} of ${photos(fill.total)}',
+            '$name, ${formatCount(fill.count)} of ${files(fill.total)}',
           _ => switch (arriving) {
-              Arriving.all => '$name, ${photos(fill.total)}',
-              Arriving.some => '$name, up to ${photos(fill.total)}',
-              Arriving.none => '$name, ${photos(fill.total)} to compare',
+              Arriving.all => '$name, ${files(fill.total)}',
+              Arriving.some => '$name, up to ${files(fill.total)}',
+              Arriving.none => '$name, ${files(fill.total)} to compare',
             },
         },
         excludeSemantics: true,

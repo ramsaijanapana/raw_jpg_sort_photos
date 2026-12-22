@@ -11,9 +11,10 @@ export '../counts.dart';
 // Counts, sizes and names
 // ---------------------------------------------------------------------------
 
-String photos(int count) => countOf(count, 'photo');
+/// A photo is often two files here, a RAW and a JPG, and one in Review. To
+/// count these files as photos would make half of them seem to disappear.
 String files(int count) => countOf(count, 'file');
-String _edits(int count) => countOf(count, 'XMP edit');
+String edits(int count) => countOf(count, 'XMP edit');
 
 /// Picks the word that goes with [count].
 String _for(int count, String one, String many) => count == 1 ? one : many;
@@ -53,18 +54,16 @@ extension SortWords on SortStatus {
     final verb = moves ? 'Move' : 'Copy';
     final plan = this.plan;
     if (plan == null) return '$verb photos';
+    if (onlyEdits) return 'Move ${edits(plan.sidecarCount)}';
     if (plan.isEmpty) return 'Nothing to sort';
-    if (onlyCompares) return 'Compare ${photos(plan.photoCount)}';
-    return '$verb ${mayBeFewer ? 'up to ' : ''}${photos(arriving)}';
+    if (onlyCompares) return 'Compare ${files(plan.photoCount)}';
+    return '$verb ${mayBeFewer ? 'up to ' : ''}${files(arriving)}';
   }
 
   /// The news: what will happen, is happening or has happened.
   Words get headline => switch (state.phase) {
         SortPhase.sorting => _running,
-        SortPhase.undoing => (
-            title: 'Putting ${files(result!.moves.length)} back',
-            detail: null,
-          ),
+        SortPhase.undoing => (title: 'Putting everything back', detail: null),
         SortPhase.undone => (title: _undone(state.undo!), detail: null),
         _ when result != null => _report(result!),
         _ when plan != null => _prospect(plan!),
@@ -89,10 +88,21 @@ extension SortWords on SortStatus {
   // ---- Before ---------------------------------------------------------------
 
   Words _prospect(SortPlan plan) {
+    if (onlyEdits) {
+      final count = plan.sidecarCount;
+      return (
+        title: '${edits(count)} ${_for(count, 'is', 'are')} left to sort',
+        detail: _for(
+          count,
+          'The photo is already sorted. The edit goes next to it.',
+          'The photos are already sorted. The edits go next to them.',
+        ),
+      );
+    }
     if (isSorted) {
       return (
         title: 'Everything here is sorted',
-        detail: '${photos(plan.alreadySorted)} '
+        detail: '${files(plan.alreadySorted)} '
             '${_for(plan.alreadySorted, 'is', 'are')} already in RAW and JPG.',
       );
     }
@@ -119,7 +129,7 @@ extension SortWords on SortStatus {
     return (
       title: '${mayBeFewer ? 'Up to ' : ''}'
           '${arriving < plan.photoCount ? '${formatCount(arriving)} of ' : ''}'
-          '${photos(plan.photoCount)} will be $done',
+          '${files(plan.photoCount)} will be $done',
       detail: _consequence,
     );
   }
@@ -127,11 +137,13 @@ extension SortWords on SortStatus {
   /// Leaves the number to the progress. A sort that deals with what the last
   /// one left has fewer photos ahead of it than the plan says.
   Words get _running => (
-        title: onlyCompares
-            ? 'Comparing photos'
-            : moves
-                ? 'Moving photos'
-                : 'Copying photos',
+        title: onlyEdits
+            ? 'Moving XMP edits'
+            : onlyCompares
+                ? 'Comparing photos'
+                : moves
+                    ? 'Moving photos'
+                    : 'Copying photos',
         detail: plan == null || result != null
             ? _consequence
             : _prospect(plan!).detail,
@@ -164,19 +176,20 @@ extension SortWords on SortStatus {
     final plan = this.plan;
     if (plan == null || plan.isEmpty || onlyCompares) return null;
     if (plan.alreadySorted == 0) return null;
-    return 'RAW and JPG already hold ${photos(plan.alreadySorted)}.';
+    return 'RAW and JPG already hold ${files(plan.alreadySorted)}.';
   }
 
   /// What the folder holds besides the photos and the edits that go with them.
   ({int count, String names})? get _others {
     final others = plan?.otherCount ?? 0;
-    final edits = state.includeSidecars ? 0 : plan?.sidecarCount ?? 0;
-    if (others + edits == 0) return null;
+    final leftEdits =
+        state.includeSidecars || onlyEdits ? 0 : plan?.sidecarCount ?? 0;
+    if (others + leftEdits == 0) return null;
     return (
-      count: others + edits,
+      count: others + leftEdits,
       names: [
         if (others > 0) countOf(others, 'other file'),
-        if (edits > 0) _edits(edits),
+        if (leftEdits > 0) edits(leftEdits),
       ].join(' and '),
     );
   }
@@ -207,26 +220,25 @@ extension SortWords on SortStatus {
   String get carryOnLabel {
     final verb = moves ? 'Move' : 'Copy';
     final left = result!.remaining;
-    if (left == result!.total) return '$verb ${photos(left)}';
-    return left == 1
-        ? '$verb the last photo'
-        : '$verb the other ${photos(left)}';
+    if (left == result!.total) return '$verb ${files(left)}';
+    return left == 1 ? '$verb the last file' : '$verb the other ${files(left)}';
   }
 
   Words _report(SortResult result) {
     final done = result.moved ? 'moved' : 'copied';
     final count = result.photoCount;
+    if (result.total == 0) return _reportOnEdits(result.sidecarCount);
     final String title;
     if (count == 0 && result.alreadyThere > 0 && _allWereThere(result)) {
       title = result.total == 1
           ? 'The photo was already there'
-          : 'All ${photos(result.total)} were already there';
+          : 'All ${files(result.total)} were already there';
     } else if (count == 0) {
       title = 'No photos were $done';
     } else if (count + result.alreadyThere < result.total) {
-      title = '${formatCount(count)} of ${photos(result.total)} $done';
+      title = '${formatCount(count)} of ${files(result.total)} $done';
     } else {
-      title = '${photos(count)} $done';
+      title = '${files(count)} $done';
     }
     final folder = _quoted(input);
     return (
@@ -247,6 +259,18 @@ extension SortWords on SortStatus {
     );
   }
 
+  /// After a sort in which only the edits of photos were left to move.
+  static Words _reportOnEdits(int count) => (
+        title: '${count == 0 ? 'No XMP edits were' : edits(count)} moved',
+        detail: count == 0
+            ? null
+            : _for(
+                count,
+                'It is now next to its photo.',
+                'They are now next to their photos.',
+              ),
+      );
+
   static bool _allWereThere(SortResult result) =>
       result.alreadyThere == result.total;
 
@@ -260,9 +284,9 @@ extension SortWords on SortStatus {
       reason == null ? 'You stopped the sort.' : _sentence(reason),
       if (left > 0)
         result.moved
-            ? '${photos(left)} ${_for(left, 'is', 'are')} still in '
+            ? '${files(left)} ${_for(left, 'is', 'are')} still in '
                 '${_quoted(input)}.'
-            : '${photos(left)} ${_for(left, 'was', 'were')} not copied yet.',
+            : '${files(left)} ${_for(left, 'was', 'were')} not copied yet.',
     ].join(' ');
   }
 
@@ -274,7 +298,7 @@ extension SortWords on SortStatus {
     final what = result.moved
         ? '${_for(count, 'is', 'are')} still in ${_quoted(input)}'
         : '${_for(count, 'was', 'were')} not copied';
-    return '${photos(count)} $what. '
+    return '${files(count)} $what. '
         '${_for(count, 'A different photo already has its name', 'Different photos already have their names')} '
         'in $_destination.';
   }
@@ -297,14 +321,15 @@ extension SortWords on SortStatus {
   String? get renamedNote {
     final count = result?.renamed ?? 0;
     if (count == 0) return null;
-    return '${photos(count)} got a numbered name, because a different photo '
+    return '${files(count)} got a numbered name, because a different photo '
         'already had ${_for(count, 'its', 'theirs')}.';
   }
 
   String? get editsNote {
     final count = result?.sidecarCount ?? 0;
-    if (count == 0) return null;
-    return '${_edits(count)} went along with '
+    // Otherwise the headline says so.
+    if (count == 0 || result!.total == 0) return null;
+    return '${edits(count)} went along with '
         '${_for(count, 'its photo', 'their photos')}.';
   }
 
@@ -316,20 +341,21 @@ extension SortWords on SortStatus {
     if (count == 0) return null;
     final were = _for(count, 'was', 'were');
     return result.moved
-        ? '${photos(count)} $were already in RAW or JPG. '
+        ? '${files(count)} $were already in RAW or JPG. '
             '${_for(count, 'Its extra copy', 'Their extra copies')} stayed in '
             '${_quoted(input)}.'
-        : '${photos(count)} $were already in $_destination and '
+        : '${files(count)} $were already in $_destination and '
             '$were not copied again.';
   }
 
   // ---- After taking it back -------------------------------------------------
 
   static String _undone(UndoResult undo) {
-    final all = undo.restored + undo.failures.ofFiles.length;
+    final left = undo.failures.ofFiles.length;
     if (undo.restored == 0) return 'No files could be put back';
-    return '${undo.restored < all ? '${formatCount(undo.restored)} of ' : ''}'
-        '${files(all)} ${_for(undo.restored, 'is', 'are')} back where '
+    if (left == 0) return 'Everything is back where it was';
+    return '${formatCount(undo.restored)} of ${files(undo.restored + left)} '
+        '${_for(undo.restored, 'is', 'are')} back where '
         '${_for(undo.restored, 'it was', 'they were')}';
   }
 }

@@ -126,7 +126,7 @@ class OutcomeDrawing extends StatelessWidget {
       );
 
   Widget _nothing(SortPlan plan) {
-    final sorted = status.isSorted ? plan.alreadySorted : 0;
+    final sorted = status.moves ? plan.alreadySorted : 0;
     return FolderDrawing(
       name: nameOf(status.input),
       subfolders: {
@@ -144,6 +144,8 @@ class OutcomeDrawing extends StatelessWidget {
   Widget _report(SortResult result) {
     // Photos can have come or gone since the plan was made.
     final plan = status.plan?.photoCount == result.total ? status.plan : null;
+    // Only edits were left to move.
+    if (result.total == 0 && plan != null) return _nothing(plan);
 
     int held(bool Function(String path) isKind) =>
         result.conflicts.where(isKind).length +
@@ -275,8 +277,10 @@ class OutcomeNotes extends ConsumerWidget {
           _FailureNotes(
             status,
             // Otherwise the main button does that, with all that is left.
-            onRetry: result.isComplete && status.canRetry
-                ? ref.read(sortControllerProvider.notifier).start
+            onRetry: result.isComplete
+                ? () => ref
+                    .read(sortControllerProvider.notifier)
+                    .start(includeSidecars: result.total == 0 ? true : null)
                 : null,
           ),
           if (status.renamedNote case final message?)

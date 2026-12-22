@@ -60,12 +60,12 @@ void main() {
     final container = await pumpApp(tester, folders: [shoot.path]);
 
     await tap(tester, container, 'Choose folder', isCounted);
-    expect(find.text('3 photos will be moved'), findsOneWidget);
+    expect(find.text('3 files will be moved'), findsOneWidget);
     expect(find.text('1 other file stays here'), findsOneWidget);
     expect(filesIn(shoot), untouched);
 
-    await tap(tester, container, 'Move 3 photos', isOver);
-    expect(find.text('3 photos moved'), findsOneWidget);
+    await tap(tester, container, 'Move 3 files', isOver);
+    expect(find.text('3 files moved'), findsOneWidget);
     expect(filesIn(shoot), [
       'JPG/IMG_1.JPG',
       'RAW/IMG_1.ARW',
@@ -99,7 +99,7 @@ void main() {
       await cull.setFlagAt(0, CullFlag.keep);
     });
     await tap(tester, container, 'Choose folder', isCounted);
-    await tap(tester, container, 'Move 3 photos', isOver);
+    await tap(tester, container, 'Move 3 files', isOver);
 
     ShellTab inFront() => container.read(shellTabProvider);
     CullState review() => container.read(cullControllerProvider);
@@ -147,11 +147,11 @@ void main() {
       'In another folder',
       (state) => state.outputPath != null && isCounted(state),
     );
-    expect(find.text('3 photos will be copied'), findsOneWidget);
+    expect(find.text('3 files will be copied'), findsOneWidget);
     expect(filesIn(backup), isEmpty);
 
-    await tap(tester, container, 'Copy 3 photos', isOver);
-    expect(find.text('3 photos copied'), findsOneWidget);
+    await tap(tester, container, 'Copy 3 files', isOver);
+    expect(find.text('3 files copied'), findsOneWidget);
     expect(
       find.text('The originals in “${p.basename(shoot.path)}” were left alone.'),
       findsOneWidget,
@@ -170,8 +170,8 @@ void main() {
     final container = await pumpApp(tester, folders: [shoot.path]);
     await tap(tester, container, 'Choose folder', isCounted);
     await tap(tester, container, 'In another folder', isCounted);
-    expect(find.text('Move 3 photos'), findsOneWidget);
+    expect(find.text('Move 3 files'), findsOneWidget);
     await tap(tester, container, 'Change', isCounted);
-    expect(find.text('Move 3 photos'), findsOneWidget);
+    expect(find.text('Move 3 files'), findsOneWidget);
   });
 }

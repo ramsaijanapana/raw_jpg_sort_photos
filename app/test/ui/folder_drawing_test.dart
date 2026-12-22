@@ -98,7 +98,7 @@ void main() {
       {'RAW': const FolderFill.sorted(20000, there: 19999, held: 1)},
     );
     await tester.pumpAndSettle();
-    expect(find.text('Each frame stands for 5 photos'), findsOneWidget);
+    expect(find.text('Each frame stands for 5 files'), findsOneWidget);
     expect(
       frames,
       paints
@@ -128,19 +128,19 @@ void main() {
       'RAW': FolderFill.planned(44, arriving: Arriving.some),
       'JPG': FolderFill.planned(1),
     });
-    expect(find.bySemanticsLabel('RAW, up to 44 photos'), findsOneWidget);
-    expect(find.bySemanticsLabel('JPG, 1 photo'), findsOneWidget);
+    expect(find.bySemanticsLabel('RAW, up to 44 files'), findsOneWidget);
+    expect(find.bySemanticsLabel('JPG, 1 file'), findsOneWidget);
 
     await pumpDrawing(tester, const {
       'RAW': FolderFill.planned(44, arriving: Arriving.none),
       'JPG': FolderFill.planned(0, arriving: Arriving.none),
     });
-    expect(find.bySemanticsLabel('RAW, 44 photos to compare'), findsOneWidget);
-    expect(find.bySemanticsLabel('JPG, 0 photos'), findsOneWidget);
+    expect(find.bySemanticsLabel('RAW, 44 files to compare'), findsOneWidget);
+    expect(find.bySemanticsLabel('JPG, 0 files'), findsOneWidget);
 
     await pumpDrawing(tester, const {
       'RAW': FolderFill.sorted(44, there: 39, held: 5),
     });
-    expect(find.bySemanticsLabel('RAW, 39 of 44 photos'), findsOneWidget);
+    expect(find.bySemanticsLabel('RAW, 39 of 44 files'), findsOneWidget);
   });
 }

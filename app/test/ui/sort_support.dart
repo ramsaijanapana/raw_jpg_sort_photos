@@ -147,9 +147,15 @@ class FakeSortController extends SortController {
   void dismissNotice() => asked.add('dismissNotice');
 
   @override
-  Future<void> start({ConflictPolicy? onConflict}) async => asked.add(
-        onConflict == null ? 'start' : 'start with ${onConflict.name}',
-      );
+  Future<void> start({
+    ConflictPolicy? onConflict,
+    bool? includeSidecars,
+  }) async =>
+      asked.add([
+        'start',
+        if (onConflict != null) 'with ${onConflict.name}',
+        if (includeSidecars != null) 'edits $includeSidecars',
+      ].join(' '));
 
   @override
   void cancel() => asked.add('cancel');

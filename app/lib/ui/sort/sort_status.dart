@@ -3,7 +3,6 @@ import 'package:path/path.dart' as p;
 
 import '../../core/cull_session.dart';
 import '../../core/models.dart';
-import '../../core/photo_names.dart';
 import '../../state/sort_controller.dart';
 
 export '../../state/sort_runs.dart' show SortResultCounts;
@@ -57,8 +56,13 @@ class SortStatus {
       plan!.isEmpty &&
       plan!.alreadySorted > 0;
 
+  /// All photos are sorted, but there still are edits of them that were left
+  /// behind. Older versions of the app did that, for one.
+  bool get onlyEdits => isSorted && plan!.sidecarCount > 0;
+
   /// True when there is nothing left to choose, only what to do next.
-  bool get isSettled => !state.busy && (result != null || isSorted);
+  bool get isSettled =>
+      onlyEdits || !state.busy && (result != null || isSorted);
 
   /// One of the folders can't be used, and nobody is looking again right now.
   bool get isUnusable => state.phase == SortPhase.error && !state.planning;
@@ -69,10 +73,6 @@ class SortStatus {
       (result != null &&
           (moves || result!.photoCount + result!.alreadyThere > 0));
 
-  /// Whether another sort could deal with any of the [failures]. Edits that
-  /// were left behind when their photo was moved do not come up again.
-  bool get canRetry =>
-      !moves || failures.any((failure) => isPhoto(failure.path));
 }
 
 extension FailureKinds on List<FileFailure> {

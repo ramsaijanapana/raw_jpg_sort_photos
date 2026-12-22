@@ -71,6 +71,12 @@ class MainAction extends ConsumerWidget {
     if (result != null && !result.isComplete) {
       return (status.carryOnLabel, controller.start);
     }
+    if (status.onlyEdits) {
+      return (
+        status.actionLabel,
+        () => controller.start(includeSidecars: true),
+      );
+    }
     if (status.canReview) {
       return (
         'Review these photos',
@@ -107,12 +113,11 @@ class NextSteps extends ConsumerWidget {
     final controller = ref.read(sortControllerProvider.notifier);
     final access = ref.read(folderAccessProvider);
     final result = status.result;
-    final moves = result?.moves.length ?? 0;
     final endedEarly = !(result?.isComplete ?? true);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (status.canReview && endedEarly)
+        if (status.canReview && (endedEarly || status.onlyEdits))
           _StepTile(
             icon: Icons.photo_library_outlined,
             title: 'Review these photos',
@@ -122,8 +127,7 @@ class NextSteps extends ConsumerWidget {
           _StepTile(
             icon: Icons.undo,
             title: 'Undo',
-            detail: 'Puts ${files(moves)} back where '
-                '${moves == 1 ? 'it was' : 'they were'}.',
+            detail: 'Puts everything back where it was.',
             onTap: controller.undo,
           ),
         if (access.canReveal)

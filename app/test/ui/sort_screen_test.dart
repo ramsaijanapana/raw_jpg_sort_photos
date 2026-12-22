@@ -90,8 +90,8 @@ void main() {
           await pumpApp(tester, sort: situations['ready to move']);
       expect(isChosen(tester, 'In this folder'), isTrue);
       expect(isChosen(tester, 'In another folder'), isFalse);
-      expect(find.text('86 photos will be moved'), findsOneWidget);
-      expect(mainLabel(tester), 'Move 86 photos');
+      expect(find.text('86 files will be moved'), findsOneWidget);
+      expect(mainLabel(tester), 'Move 86 files');
 
       await tester.tap(find.text('In another folder'));
       expect(fakeSortOf(container).asked, ['pickOutput']);
@@ -103,8 +103,8 @@ void main() {
           await pumpApp(tester, sort: situations['ready to copy']);
       expect(isChosen(tester, 'In this folder'), isFalse);
       expect(isChosen(tester, 'In another folder'), isTrue);
-      expect(find.text('86 photos will be copied'), findsOneWidget);
-      expect(mainLabel(tester), 'Copy 86 photos');
+      expect(find.text('86 files will be copied'), findsOneWidget);
+      expect(mainLabel(tester), 'Copy 86 files');
       expect(find.text(backup), findsOneWidget);
 
       await tester.tap(find.byTooltip('Choose where the copies go'));
@@ -118,7 +118,7 @@ void main() {
         tester,
         sort: situations['ready to copy']!.copyWith(planning: true),
       );
-      expect(find.text('86 photos will be copied'), findsOneWidget);
+      expect(find.text('86 files will be copied'), findsOneWidget);
       expect(find.text('Looking through the folder'), findsNothing);
       // The names taken there are not known yet.
       expect(mainButton(tester).onPressed, isNull);
@@ -182,8 +182,8 @@ void main() {
           ),
         ),
       );
-      expect(mainLabel(tester), 'Move up to 76 photos');
-      expect(find.bySemanticsLabel('RAW, up to 44 photos'), findsOneWidget);
+      expect(mainLabel(tester), 'Move up to 76 files');
+      expect(find.bySemanticsLabel('RAW, up to 44 files'), findsOneWidget);
       expect(isChosen(tester, 'Leave those photos where they are'), isTrue);
 
       await tester.tap(find.text('Take 2 XMP edits along'));
@@ -199,7 +199,7 @@ void main() {
     testWidgets('starts the sort', (tester) async {
       final container =
           await pumpApp(tester, sort: situations['ready to move']);
-      await tester.tap(find.text('Move 86 photos'));
+      await tester.tap(find.text('Move 86 files'));
       expect(fakeSortOf(container).asked, ['start']);
     });
 
@@ -228,10 +228,10 @@ void main() {
           await pumpApp(tester, sort: situations['ready to compare']);
       expect(find.text('No photos will be copied'), findsOneWidget);
       expect(
-        find.bySemanticsLabel('RAW, 44 photos to compare'),
+        find.bySemanticsLabel('RAW, 44 files to compare'),
         findsOneWidget,
       );
-      await tester.tap(find.text('Compare 86 photos'));
+      await tester.tap(find.text('Compare 86 files'));
       expect(fakeSortOf(container).asked, ['start']);
     });
 
@@ -240,7 +240,7 @@ void main() {
       await pumpApp(tester, sort: situations['already sorted']);
       expect(find.text('Everything here is sorted'), findsOneWidget);
       expect(
-        find.text('86 photos are already in RAW and JPG.'),
+        find.text('86 files are already in RAW and JPG.'),
         findsOneWidget,
       );
       expect(mainLabel(tester), 'Review these photos');
@@ -267,15 +267,15 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
-    expect(mainLabel(tester), 'Copy 86 photos');
+    expect(mainLabel(tester), 'Copy 86 files');
   });
 
   testWidgets('a problem is told beside what is on the screen, until told to '
       'stop', (tester) async {
     for (final size in [_phone, const Size(1100, 760)]) {
       for (final (situation, title) in [
-        ('another folder that cannot be used', '86 photos will be moved'),
-        ('a bad drop after sorting', '86 photos moved'),
+        ('another folder that cannot be used', '86 files will be moved'),
+        ('a bad drop after sorting', '86 files moved'),
       ]) {
         final container =
             await pumpApp(tester, size: size, sort: situations[situation]);
@@ -343,10 +343,10 @@ void main() {
     testWidgets('says what went where, and nothing about what is not',
         (tester) async {
       await pumpApp(tester, sort: situations['moved']);
-      expect(find.text('86 photos moved'), findsOneWidget);
+      expect(find.text('86 files moved'), findsOneWidget);
       expect(find.text('2 XMP edits went along with their photos.'), findsOneWidget);
-      expect(find.bySemanticsLabel('RAW, 44 photos'), findsOneWidget);
-      expect(find.bySemanticsLabel('JPG, 42 photos'), findsOneWidget);
+      expect(find.bySemanticsLabel('RAW, 44 files'), findsOneWidget);
+      expect(find.bySemanticsLabel('JPG, 42 files'), findsOneWidget);
       for (final word in ['still in', 'already', 'could not', 'numbered']) {
         expect(find.textContaining(word), findsNothing, reason: word);
       }
@@ -359,9 +359,9 @@ void main() {
         size: const Size(1100, 1600),
         sort: situations['with trouble'],
       );
-      expect(find.text('75 of 86 photos moved'), findsOneWidget);
+      expect(find.text('75 of 86 files moved'), findsOneWidget);
       expect(
-        find.text('7 photos are still in “Coast and forest”. Different photos '
+        find.text('7 files are still in “Coast and forest”. Different photos '
             'already have their names in RAW and JPG.'),
         findsOneWidget,
       );
@@ -374,15 +374,15 @@ void main() {
       );
       expect(find.text(lostDecisions.reason), findsOneWidget);
       expect(
-        find.textContaining('3 photos got a numbered name'),
+        find.textContaining('3 files got a numbered name'),
         findsOneWidget,
       );
       expect(
-        find.textContaining('2 photos were already in RAW or JPG.'),
+        find.textContaining('2 files were already in RAW or JPG.'),
         findsOneWidget,
       );
       // 38 moved, 1 that was there, 4 that clash and 1 that failed.
-      expect(find.bySemanticsLabel('RAW, 39 of 44 photos'), findsOneWidget);
+      expect(find.bySemanticsLabel('RAW, 39 of 44 files'), findsOneWidget);
     });
 
     testWidgets('keeps a long list short until asked', (tester) async {
@@ -408,49 +408,74 @@ void main() {
       expect(fakeSortOf(container).asked, ['start with keepBoth']);
     });
 
-    testWidgets('does not offer to try again what can’t work', (tester) async {
-      SortUiState withFailure(String name) => SortUiState(
+    testWidgets('edits that were left behind can still be moved',
+        (tester) async {
+      const plan = SortPlan(alreadySorted: 86, sidecarCount: 2);
+      final container = await pumpApp(
+        tester,
+        sort: const SortUiState(
+          inputPath: shoot,
+          plan: plan,
+          // Whatever is set for photos that are yet to be sorted.
+          includeSidecars: false,
+        ),
+      );
+      expect(find.text('2 XMP edits are left to sort'), findsOneWidget);
+      expect(find.bySemanticsLabel('RAW and JPG, 86 files'), findsOneWidget);
+      expect(find.text('Review these photos'), findsOneWidget);
+      await tester.tap(find.text('Move 2 XMP edits'));
+      expect(fakeSortOf(container).asked, ['start edits true']);
+
+      SortUiState moved(int count, List<FileFailure> failures) => SortUiState(
             phase: SortPhase.done,
             inputPath: shoot,
-            plan: plan86,
+            plan: plan,
+            includeSidecars: false,
             result: SortResult(
-              rawCount: 1,
+              rawCount: 0,
               jpgCount: 0,
               skipped: 0,
               moved: true,
               outputPath: shoot,
-              moves: movesOf(1),
-              failures: [FileFailure(path: '$shoot/$name', reason: 'In use')],
-              total: name.endsWith('.xmp') ? 1 : 2,
+              sidecarCount: count,
+              moves: movesOf(count),
+              failures: failures,
             ),
           );
-      final container =
-          await pumpApp(tester, sort: withFailure('DSC04208.ARW'));
-      expect(find.text('Try again'), findsOneWidget);
-      // The photo has gone ahead, and nothing looks for its edits any more.
-      fakeSortOf(container).show(withFailure('DSC04207.xmp'));
+      const locked =
+          FileFailure(path: '$shoot/DSC04207.xmp', reason: 'It is locked');
+      fakeSortOf(container).show(moved(1, [locked]));
       await tester.pump();
+      expect(find.text('1 XMP edit moved'), findsOneWidget);
+      expect(find.bySemanticsLabel('RAW and JPG, 86 files'), findsOneWidget);
       expect(find.text('1 file could not be moved.'), findsOneWidget);
-      expect(find.text('Try again'), findsNothing);
+      await tester.tap(find.text('Try again'));
+      expect(fakeSortOf(container).asked.last, 'start edits true');
+
+      fakeSortOf(container).show(moved(2, []));
+      await tester.pump();
+      expect(find.text('2 XMP edits moved'), findsOneWidget);
+      expect(find.textContaining('went along'), findsNothing);
+      expect(mainLabel(tester), 'Review these photos');
     });
 
     testWidgets('keeps the report in view while it deals with the rest',
         (tester) async {
       final container = await pumpApp(tester, sort: situations['stopped']);
-      expect(find.text('23 of 86 photos moved'), findsOneWidget);
+      expect(find.text('23 of 86 files moved'), findsOneWidget);
       expect(
-        find.text('You stopped the sort. 63 photos are still in '
+        find.text('You stopped the sort. 63 files are still in '
             '“Coast and forest”.'),
         findsOneWidget,
       );
-      await tester.tap(find.text('Move the other 63 photos'));
+      await tester.tap(find.text('Move the other 63 files'));
       expect(fakeSortOf(container).asked, ['start']);
 
       fakeSortOf(container).show(situations['carrying on']!);
       await tester.pump();
       expect(find.text('Moving photos'), findsOneWidget);
       expect(find.text('9 of 63'), findsOneWidget);
-      expect(find.bySemanticsLabel('RAW, 12 of 44 photos'), findsOneWidget);
+      expect(find.bySemanticsLabel('RAW, 12 of 44 files'), findsOneWidget);
     });
 
     testWidgets('on a phone, undo sits beside the main button', (tester) async {
@@ -463,7 +488,7 @@ void main() {
     testWidgets('offers undo only when there is something to undo',
         (tester) async {
       final container = await pumpApp(tester, sort: situations['moved']);
-      expect(find.text('Puts 88 files back where they were.'), findsOneWidget);
+      expect(find.text('Puts everything back where it was.'), findsOneWidget);
       await tester.tap(find.text('Undo'));
       expect(fakeSortOf(container).asked, ['undo']);
 
@@ -476,12 +501,12 @@ void main() {
         (tester) async {
       final container = await pumpApp(tester, sort: situations['disk full']);
       expect(
-        find.textContaining('46 photos were not copied yet.'),
+        find.textContaining('46 files were not copied yet.'),
         findsOneWidget,
       );
       expect(find.text('1 file could not be copied.'), findsOneWidget);
       expect(find.text('Try again'), findsNothing);
-      expect(mainLabel(tester), 'Copy the other 46 photos');
+      expect(mainLabel(tester), 'Copy the other 46 files');
       await tester.tap(find.byType(FilledButton));
       expect(fakeSortOf(container).asked, ['start']);
     });
@@ -565,9 +590,9 @@ void main() {
   testWidgets('taking it back says how many files returned and which did not',
       (tester) async {
     final container = await pumpApp(tester, sort: situations['taken back']);
-    expect(find.text('88 files are back where they were'), findsOneWidget);
+    expect(find.text('Everything is back where it was'), findsOneWidget);
     expect(find.textContaining('could not'), findsNothing);
-    expect(mainLabel(tester), 'Move 86 photos');
+    expect(mainLabel(tester), 'Move 86 files');
 
     fakeSortOf(container).show(situations['partly taken back']!);
     await tester.pump();
@@ -704,7 +729,7 @@ void main() {
 
     fakeSortOf(container).show(situations['with trouble']!);
     await tester.pumpAndSettle();
-    expect(find.text('75 of 86 photos moved').hitTestable(), findsOneWidget);
+    expect(find.text('75 of 86 files moved').hitTestable(), findsOneWidget);
   });
 
   testWidgets('a dropped folder is taken, unless a sort is running',

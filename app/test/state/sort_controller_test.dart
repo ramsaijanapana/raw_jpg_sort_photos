@@ -183,7 +183,7 @@ void main() {
       takePairs(1);
       await sort().dropInput(p.join(shoot.path, 'IMG_1.ARW'));
       expect(now().inputPath, isNull);
-      expect(now().notice, contains('can’t be read directly'));
+      expect(now().notice, contains('is not a folder'));
       await sort().dropInput(shoot.path);
       expect(now().inputPath, shoot.path);
       expect(now().notice, isNull);
@@ -491,6 +491,36 @@ void main() {
       expect(treeOf(shoot), before);
     });
 
+    test('of nothing but edits can be tried again and undone', () async {
+      for (final name in ['RAW/IMG_1.ARW', 'RAW/IMG_2.ARW', 'IMG_1.xmp']) {
+        put(shoot, name);
+      }
+      put(shoot, 'IMG_2.xmp');
+      final before = treeOf(shoot);
+      final obstacle = put(shoot, 'RAW/IMG_2.xmp', 'other edits');
+      await choose();
+      expect(now().plan!.isEmpty, isTrue);
+      expect(now().plan!.sidecarCount, 2);
+
+      sort().setIncludeSidecars(false);
+      await sort().start(includeSidecars: true);
+      expect(now().includeSidecars, isFalse);
+      expect(now().phase, SortPhase.done);
+      expect(now().result!.sidecarCount, 1);
+      expect(now().result!.failures, hasLength(1));
+
+      obstacle.deleteSync();
+      await sort().start(includeSidecars: true);
+      expect(now().result!.sidecarCount, 2);
+      expect(now().result!.failures, isEmpty);
+
+      await sort().undo();
+      expect(now().undo!.restored, 2);
+      expect(now().undo!.failures, isEmpty);
+      expect(treeOf(shoot), before);
+      expect(now().plan!.sidecarCount, 2);
+    });
+
     test('of a folder that was emptied says what is there now', () async {
       takePairs(1);
       await choose();
@@ -604,18 +634,25 @@ void main() {
   });
 
   group('Afterwards', () {
-    test('a file whose old place is taken stays, and is told of', () async {
+    test('a photo whose old place is taken stays, and is told of', () async {
       takePairs(2);
       await choose();
       await sort().start();
       put(shoot, 'IMG_1.ARW', 'a new photo');
       await sort().undo();
-      expect(now().undo!.restored, 3);
+      expect(now().undo!.restored, 2);
       expect(
-        now().undo!.failures.single.path,
-        p.join(shoot.path, 'RAW', 'IMG_1.ARW'),
+        [for (final failure in now().undo!.failures) failure.path],
+        unorderedEquals([
+          p.join(shoot.path, 'RAW', 'IMG_1.ARW'),
+          // Next to the new photo, it would look like a part of that.
+          p.join(shoot.path, 'JPG', 'IMG_1.JPG'),
+        ]),
       );
-      expect(namesIn(shoot), contains('RAW/IMG_1.ARW'));
+      expect(
+        namesIn(shoot),
+        containsAll(['RAW/IMG_1.ARW', 'JPG/IMG_1.JPG', 'IMG_2.ARW']),
+      );
     });
 
     test('something else to choose puts the report away', () async {

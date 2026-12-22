@@ -7,6 +7,9 @@ import '../core/models.dart';
 import '../core/photo_names.dart';
 
 extension SortResultCounts on SortResult {
+  /// True when the sort found nothing to do.
+  bool get isEmpty => total == 0 && sidecarCount == 0 && failures.isEmpty;
+
   /// How many photos another try would have to deal with: those that failed,
   /// and those that the sort never got to.
   int get remaining => math.max(0, total - photoCount - skipped);
@@ -98,7 +101,8 @@ class SortRuns {
       final path = failure.path;
       if (isPhoto(path)) return stillHolds(path);
       if (isSidecar(path)) {
-        // Edits whose photo was moved without them get no other turn.
+        // Edits whose photo was moved without them are on their own. The next
+        // sort takes them along or says why not, if it gets that far.
         return first.moved ? !settledNow.contains(path) : stillHolds(path);
       }
       // Decisions that were lost stay lost.

@@ -65,9 +65,9 @@ void main() {
       );
 
   test('counts have separators and the right plural', () {
-    expect(photos(0), '0 photos');
-    expect(photos(1), '1 photo');
-    expect(photos(12408), '12,408 photos');
+    expect(files(0), '0 files');
+    expect(files(1), '1 file');
+    expect(files(12408), '12,408 files');
   });
 
   test('sizes read like the label of a drive', () {
@@ -92,25 +92,25 @@ void main() {
     test('moving and copying are told apart everywhere', () {
       const plan = SortPlan(rawCount: 405, jpgCount: 405);
       final moving = ready(plan);
-      expect(moving.actionLabel, 'Move 810 photos');
+      expect(moving.actionLabel, 'Move 810 files');
       expect(moving.headline, (
-        title: '810 photos will be moved',
+        title: '810 files will be moved',
         detail: 'The photos go into subfolders of “Coast and forest”.',
       ));
 
       final copying = ready(plan, output: backup);
-      expect(copying.actionLabel, 'Copy 810 photos');
+      expect(copying.actionLabel, 'Copy 810 files');
       expect(copying.headline, (
-        title: '810 photos will be copied',
+        title: '810 files will be copied',
         detail: '“Coast and forest” stays as it is.',
       ));
     });
 
     test('a single photo is not many', () {
       const plan = SortPlan(rawCount: 1, sidecarCount: 1, otherCount: 1);
-      expect(ready(plan).actionLabel, 'Move 1 photo');
+      expect(ready(plan).actionLabel, 'Move 1 file');
       expect(ready(plan).headline, (
-        title: '1 photo will be moved',
+        title: '1 file will be moved',
         detail: 'The photo goes into a subfolder of “Coast and forest”.',
       ));
       expect(ready(plan).staying, '1 other file stays here');
@@ -136,8 +136,8 @@ void main() {
     test('with taken names the number is an upper limit', () {
       const plan = SortPlan(rawCount: 44, jpgCount: 42, nameClashes: 10);
       final leaving = ready(plan);
-      expect(leaving.actionLabel, 'Move up to 76 photos');
-      expect(leaving.headline.title, 'Up to 76 of 86 photos will be moved');
+      expect(leaving.actionLabel, 'Move up to 76 files');
+      expect(leaving.headline.title, 'Up to 76 of 86 files will be moved');
       expect(
         leaving.clashNote,
         '10 names are already taken in RAW and JPG. The photos with these '
@@ -156,8 +156,8 @@ void main() {
 
       final numbering =
           ready(plan, output: backup, onConflict: ConflictPolicy.keepBoth);
-      expect(numbering.actionLabel, 'Copy up to 86 photos');
-      expect(numbering.headline.title, 'Up to 86 photos will be copied');
+      expect(numbering.actionLabel, 'Copy up to 86 files');
+      expect(numbering.headline.title, 'Up to 86 files will be copied');
       expect(
         numbering.clashNote,
         '10 names are already taken in “Photos”. Different photos come in '
@@ -168,7 +168,7 @@ void main() {
     test('with every name taken, all there is to do is to compare', () {
       const plan = SortPlan(rawCount: 2, jpgCount: 1, nameClashes: 3);
       final status = ready(plan, output: backup);
-      expect(status.actionLabel, 'Compare 3 photos');
+      expect(status.actionLabel, 'Compare 3 files');
       expect(status.headline, (
         title: 'No photos will be copied',
         detail: 'All 3 names are already taken in “Photos”. Compare the photos '
@@ -177,13 +177,13 @@ void main() {
       expect(status.clashNote, isNull);
       expect(
         ready(plan, onConflict: ConflictPolicy.keepBoth).actionLabel,
-        'Move up to 3 photos',
+        'Move up to 3 files',
       );
     });
 
     test('photos sorted before are mentioned', () {
       const plan = SortPlan(rawCount: 3, alreadySorted: 1);
-      expect(ready(plan).sortedBeforeNote, 'RAW and JPG already hold 1 photo.');
+      expect(ready(plan).sortedBeforeNote, 'RAW and JPG already hold 1 file.');
       expect(ready(const SortPlan(rawCount: 3)).sortedBeforeNote, isNull);
     });
 
@@ -192,13 +192,21 @@ void main() {
         ready(const SortPlan(alreadySorted: 1)).headline,
         (
           title: 'Everything here is sorted',
-          detail: '1 photo is already in RAW and JPG.',
+          detail: '1 file is already in RAW and JPG.',
         ),
       );
       expect(
         ready(const SortPlan()).headline.title,
         'No photos directly in this folder',
       );
+      // Edits that were left behind are not sorted, though their photos are.
+      final onlyEdits =
+          ready(const SortPlan(alreadySorted: 86, sidecarCount: 2));
+      expect(onlyEdits.headline, (
+        title: '2 XMP edits are left to sort',
+        detail: 'The photos are already sorted. The edits go next to them.',
+      ));
+      expect(onlyEdits.actionLabel, 'Move 2 XMP edits');
       // Photos at the destination say nothing about the folder itself.
       expect(
         ready(const SortPlan(alreadySorted: 9), output: backup).headline.title,
@@ -210,18 +218,18 @@ void main() {
   group('After sorting', () {
     test('says how many made it', () {
       expect(after(raw: 44, jpg: 42).headline, (
-        title: '86 photos moved',
+        title: '86 files moved',
         detail: 'They are now in subfolders of “Coast and forest”.',
       ));
       expect(after(raw: 1).headline, (
-        title: '1 photo moved',
+        title: '1 file moved',
         detail: 'It is now in a subfolder of “Coast and forest”.',
       ));
       expect(
         after(raw: 40, jpg: 35, total: 86, copied: true, cancelled: true)
             .headline,
         (
-          title: '75 of 86 photos copied',
+          title: '75 of 86 files copied',
           detail: 'The originals in “Coast and forest” were left alone.',
         ),
       );
@@ -232,13 +240,13 @@ void main() {
       // None is missing when the others were there before.
       expect(
         after(raw: 40, jpg: 35, skipped: 11).headline.title,
-        '75 photos moved',
+        '75 files moved',
       );
       expect(
         after(raw: 40, jpg: 35, skipped: 11, conflicts: [raw(0)])
             .headline
             .title,
-        '75 of 86 photos moved',
+        '75 of 86 files moved',
       );
     });
 
@@ -266,7 +274,7 @@ void main() {
     test('nothing to do is different from nothing done', () {
       expect(
         after(skipped: 86).headline.title,
-        'All 86 photos were already there',
+        'All 86 files were already there',
       );
       expect(after(skipped: 1).headline.title, 'The photo was already there');
       expect(after(skipped: 86).alreadyThereNote, isNull);
@@ -284,12 +292,12 @@ void main() {
       final moved = after(raw: 7, skipped: 3, conflicts: [raw(0)]);
       expect(
         moved.alreadyThereNote,
-        '2 photos were already in RAW or JPG. Their extra copies stayed in '
+        '2 files were already in RAW or JPG. Their extra copies stayed in '
         '“Coast and forest”.',
       );
       expect(
         moved.conflictNote,
-        '1 photo is still in “Coast and forest”. A different photo already has '
+        '1 file is still in “Coast and forest”. A different photo already has '
         'its name in RAW and JPG.',
       );
 
@@ -297,11 +305,11 @@ void main() {
           after(raw: 7, skipped: 3, conflicts: [raw(0), jpg(0)], copied: true);
       expect(
         copied.alreadyThereNote,
-        '1 photo was already in “Photos” and was not copied again.',
+        '1 file was already in “Photos” and was not copied again.',
       );
       expect(
         copied.conflictNote,
-        '2 photos were not copied. Different photos already have their names '
+        '2 files were not copied. Different photos already have their names '
         'in “Photos”.',
       );
     });
@@ -310,16 +318,16 @@ void main() {
       final stopped = after(raw: 12, jpg: 11, total: 86, cancelled: true);
       expect(
         stopped.stoppedNote,
-        'You stopped the sort. 63 photos are still in “Coast and forest”.',
+        'You stopped the sort. 63 files are still in “Coast and forest”.',
       );
-      expect(stopped.carryOnLabel, 'Move the other 63 photos');
+      expect(stopped.carryOnLabel, 'Move the other 63 files');
       expect(
         after(total: 86, cancelled: true).carryOnLabel,
-        'Move 86 photos',
+        'Move 86 files',
       );
       expect(
         after(raw: 9, total: 10, cancelled: true).carryOnLabel,
-        'Move the last photo',
+        'Move the last file',
       );
 
       // The photo that failed is among those that are left.
@@ -332,9 +340,9 @@ void main() {
       );
       expect(
         full.stoppedNote,
-        'The disk is full. 66 photos were not copied yet.',
+        'The disk is full. 66 files were not copied yet.',
       );
-      expect(full.carryOnLabel, 'Copy the other 66 photos');
+      expect(full.carryOnLabel, 'Copy the other 66 files');
       expect(after(raw: 86).stoppedNote, isNull);
     });
 
@@ -359,7 +367,7 @@ void main() {
         failures: [lostDecisions],
       );
       expect(status.result!.isComplete, isFalse);
-      expect(status.carryOnLabel, 'Move the last photo');
+      expect(status.carryOnLabel, 'Move the last file');
       expect(status.failureNote, isNull);
     });
   });
@@ -375,11 +383,11 @@ void main() {
     const failure = FileFailure(path: '$shoot/RAW/DSC04207.ARW', reason: '');
     expect(
       title(const UndoResult(restored: 88)),
-      '88 files are back where they were',
+      'Everything is back where it was',
     );
     expect(
-      title(const UndoResult(restored: 1)),
-      '1 file is back where it was',
+      title(const UndoResult(restored: 1, failures: [failure])),
+      '1 of 2 files is back where it was',
     );
     expect(
       title(const UndoResult(restored: 86, failures: [failure, failure])),
@@ -391,7 +399,7 @@ void main() {
     );
     expect(
       title(const UndoResult(restored: 88, failures: [lostDecisions])),
-      '88 files are back where they were',
+      'Everything is back where it was',
     );
   });
 }

@@ -309,8 +309,11 @@ class SortController extends Notifier<SortUiState> {
   // ---- Sorting -------------------------------------------------------------
 
   /// Sorts the folder, or carries on with what the last sort left. This time
-  /// with [onConflict], if given, instead of what is set.
-  Future<void> start({ConflictPolicy? onConflict}) async {
+  /// with [onConflict] and [includeSidecars], if given, instead of what is set.
+  Future<void> start({
+    ConflictPolicy? onConflict,
+    bool? includeSidecars,
+  }) async {
     final input = state.inputPath;
     if (state.busy || input == null) return;
 
@@ -333,7 +336,7 @@ class SortController extends Notifier<SortUiState> {
       result = await sortPhotos(
         input: Directory(input),
         output: Directory(state.outputPath ?? input),
-        includeSidecars: state.includeSidecars,
+        includeSidecars: includeSidecars ?? state.includeSidecars,
         onConflict: onConflict ?? state.onConflict,
         onProgress: (update) {
           reached.add(update.fileName);
@@ -351,7 +354,7 @@ class SortController extends Notifier<SortUiState> {
     if (!ref.mounted) return;
 
     final earlier = before.result == null ? null : _runs;
-    if (result.total == 0 && earlier == null) {
+    if (result.isEmpty && earlier == null) {
       // The photos went away since the plan was made.
       state = before.copyWith(phase: SortPhase.idle, undo: null);
       return _refreshPlan();
@@ -360,7 +363,7 @@ class SortController extends Notifier<SortUiState> {
         ? 'Some photos that were still in “${p.basename(input)}” are no longer '
             'there.'
         : null;
-    if (result.total == 0) {
+    if (result.isEmpty) {
       // Not that the report is taken to mean that everything is done.
       state = before.copyWith(notice: notice);
       return;
