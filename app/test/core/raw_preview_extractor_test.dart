@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_sorter/core/raw_preview/byte_source.dart';
+import 'package:photo_sorter/core/raw_preview/jpeg_scan.dart';
 import 'package:photo_sorter/core/raw_preview/raw_preview_extractor.dart';
 
 import 'raw_files.dart';
@@ -128,6 +129,25 @@ void main() {
     test('adds what is missing from details without a rotation', () async {
       final own = jpeg(full, exif: exifBlock());
       expect(await preview(withPreview(own, 6)), '6000x4000 turned 6');
+    });
+
+    test('is understood in a RAW file whatever its type', () async {
+      final own = jpeg(full);
+      for (final six in [long(6), Value(1, 1, (_, _) => [6])]) {
+        final file = tiff(Ifd({
+          0x0112: six,
+          0x0201: Blob(own),
+          0x0202: long(own.length),
+        }));
+        expect(await preview(file), '6000x4000 turned 6');
+      }
+    });
+
+    test('is added to a preview that says it in a way no decoder understands',
+        () async {
+      final own = jpeg(full, exif: tiff(Ifd({0x0112: long(6)})));
+      final found = await extractPreview(write(withPreview(own, 6)));
+      expect(found, withOrientation(own, 6));
     });
 
     test('leaves a preview alone that is stored upright', () async {

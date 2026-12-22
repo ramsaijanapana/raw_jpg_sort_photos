@@ -6,7 +6,7 @@ import 'tiff_ifd.dart';
 
 /// What the start of a JPEG says about its picture.
 class JpegHeader {
-  const JpegHeader._(this.width, this.height, this.exif, this._others);
+  JpegHeader._(this._source, this.width, this.height, this._exif, this._others);
 
   /// Reads the header of the JPEG that fills [range].
   ///
@@ -14,14 +14,15 @@ class JpegHeader {
   /// RAW files often keep their sensor data as lossless JPEG, which looks the
   /// same from the outside and is the largest JPEG in the file.
   static JpegHeader? read(ByteSource source, ByteRange range) {
-    Tiff? exif;
-    Tiff? others;
+    ByteRange? exif;
+    ByteRange? others;
     for (final segment in _segments(source, range.offset).take(_maxSegments)) {
       switch (segment.marker) {
         case 0xE1:
-          exif ??= _named('Exif\x00\x00', source, segment);
+          // A byte of any value follows the name.
+          exif ??= _contents('Exif\x00', source, segment, padding: 1);
         case 0xE2:
-          others ??= _named('MPF\x00', source, segment);
+          others ??= _contents('MPF\x00', source, segment);
         case 0xC0 || 0xC1 || 0xC2:
           final frame = source.read(segment.offset + 4, 5);
           final end = segment.offset + 9 - range.offset;
@@ -29,7 +30,7 @@ class JpegHeader {
           final height = frame[1] << 8 | frame[2];
           final width = frame[3] << 8 | frame[4];
           if (width == 0 || height == 0) return null;
-          return JpegHeader._(width, height, exif, others);
+          return JpegHeader._(source, width, height, exif, others);
         case 0xC4 || 0xCC:
           continue; // Tables, which are numbered among the kinds of picture.
         case <= 0xDA:
@@ -39,35 +40,95 @@ class JpegHeader {
     return null;
   }
 
-  /// The TIFF structure in [segment], or null when it does not go by [name].
-  static Tiff? _named(String name, ByteSource source, _Segment segment) {
-    final start = source.read(segment.offset + 4, name.length);
-    return start != null && String.fromCharCodes(start) == name
-        ? Tiff.open(source, segment.offset + 4 + name.length)
+  /// What is in [segment] behind its [name] and the [padding] of that, or null
+  /// when it goes by another name or there is nothing.
+  static ByteRange? _contents(
+    String name,
+    ByteSource source,
+    _Segment segment, {
+    int padding = 0,
+  }) {
+    final head = source.read(segment.offset + 2, 2 + name.length);
+    if (head == null || String.fromCharCodes(head, 2) != name) return null;
+    final skipped = head.length + padding;
+    final length = (head[0] << 8 | head[1]) - skipped;
+    return length > 0
+        ? (offset: segment.offset + 2 + skipped, length: length)
         : null;
   }
 
   static const _maxSegments = 512;
 
+  final ByteSource _source;
+
   /// Size as stored, before any rotation.
   final int width;
   final int height;
 
+  /// Where the exposure details are, or null.
+  final ByteRange? _exif;
+
+  /// Where the list of pictures that follow this one in the same file is, or
+  /// null.
+  final ByteRange? _others;
+
   /// The exposure details that the JPEG carries, or null.
-  final Tiff? exif;
+  late final Tiff? exif = _tiffAt(_exif);
+
+  Tiff? _tiffAt(ByteRange? range) =>
+      range == null ? null : Tiff.open(_source, range.offset);
+
+  /// How the decoder turns the picture for display, numbered 1 to 8 as in EXIF.
+  /// Null when the JPEG says nothing about it that the decoder understands.
+  late final int? orientation = _readOrientation();
 
   /// Size on screen. Orientations from 5 on include a quarter turn.
   int get displayWidth => _isTurned ? height : width;
   int get displayHeight => _isTurned ? width : height;
-  bool get _isTurned => (exif?.orientation ?? 1) >= 5;
+  bool get _isTurned => (orientation ?? 1) >= 5;
 
-  /// The list of pictures that follow this one in the same file, or null.
-  final Tiff? _others;
+  /// Follows the rules of the decoder to the letter, which are stricter than
+  /// those of [Tiff.orientation]. Where the app expects a turn that the decoder
+  /// does not make, or the other way round, the photo comes out squeezed.
+  int? _readOrientation() {
+    final (exif, range) = (this.exif, _exif);
+    if (exif == null || range == null) return null;
+    final end = range.offset + range.length;
+
+    /// The first valid answer in the directory at [offset], or in the one with
+    /// the exposure details that the [main] one points to.
+    int? lookIn(int offset, {bool main = false}) {
+      final start = exif.base + offset + 2;
+      final count = start > end ? null : _source.read(start - 2, 2);
+      if (count == null) return null;
+      final fields = ByteData.sublistView(count).getUint16(0, exif.endian);
+      for (var i = 0; i < fields; i++) {
+        final at = start + i * 12;
+        final bytes = at + 12 > end ? null : _source.read(at, 12);
+        if (bytes == null) return null;
+        final field = ByteData.sublistView(bytes);
+        // Counts only as a single number of just the right type.
+        if (field.getUint32(4, exif.endian) != 1) continue;
+        final found = switch ((
+          field.getUint16(0, exif.endian),
+          field.getUint16(2, exif.endian),
+        )) {
+          (0x0112, 3) => field.getUint16(8, exif.endian),
+          (0x8769, 4) when main => lookIn(field.getUint32(8, exif.endian)),
+          _ => null,
+        };
+        if (found != null && found >= 1 && found <= 8) return found;
+      }
+      return null;
+    }
+
+    return lookIn(exif.first, main: true);
+  }
 
   /// Where the file should have smaller versions of the picture. Many cameras
   /// add one or two to their JPGs (CIPA DC-007, the Multi-Picture Format).
   Iterable<ByteRange> get smallerVersions sync* {
-    final others = _others;
+    final others = _tiffAt(_others);
     final list = others?.directory(others.first)?.location(0xB002);
     if (others == null || list == null) return;
     for (var at = 0; at < min(list.length, _maxOthers * 16); at += 16) {

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,6 +47,78 @@ void main() {
       expect(sizeOf(await repository.load(upsideDown)), (6000, 4000));
       expect(sizeOf(await repository.load(jpg)), (6000, 4000));
       expect(sizeOf(await repository.load(jpgPortrait)), (4000, 6000));
+    });
+
+    test('agrees with the decoder about how a JPG is turned', () async {
+      // The decoder does the turning. A photo for which the app expects another
+      // shape is squeezed into that.
+      final photo = grayJpeg(512, 384, (_, _) => 128);
+      Uint8List block(List<int> content, {int fill = 0}) => joined([
+            [0xFF, 0xE1, ...u16(content.length + 8)],
+            [...'Exif\x00'.codeUnits, fill],
+            content,
+          ]);
+      Uint8List withBlocks(List<Uint8List> blocks) => joined([
+            Uint8List.sublistView(photo, 0, 2),
+            ...blocks,
+            Uint8List.sublistView(photo, 2),
+          ]);
+
+      for (final endian in [Endian.little, Endian.big]) {
+        Uint8List saying(Value orientation) =>
+            tiff(Ifd({0x0112: orientation}), endian: endian);
+        Value shorts(int count) => Value(3, count,
+            (endian, _) => [for (var i = 0; i < count; i++) ...u16(6, endian)]);
+        final twice = tiff(
+          Ifd({0x0111: short(6), 0x0112: short(1)}),
+          endian: endian,
+        )..setAll(10, u16(0x0112, endian));
+        final details = tiff(
+          Ifd({
+            0x8769: [
+              Ifd({0x0112: short(6)}),
+            ],
+          }),
+          endian: endian,
+        );
+        final whole = saying(short(6));
+        final nothing = tiff(Ifd({0x0110: text('A')}), endian: endian);
+
+        for (final (what, blocks, isTurned) in [
+          ('one short number', [block(whole)], true),
+          ('a long number', [block(saying(long(6)))], false),
+          ('a byte', [block(saying(Value(1, 1, (_, _) => [6])))], false),
+          ('two short numbers', [block(saying(shorts(2)))], false),
+          ('a number that means nothing', [block(saying(short(9)))], false),
+          ('two fields, the first with a turn', [block(twice)], true),
+          ('a field among the exposure details', [block(details)], true),
+          ('a name with another end', [block(whole, fill: 0xFF)], true),
+          ('the second of two blocks', [block(nothing), block(whole)], false),
+          ('the second block, after an empty one', [block([]), block(whole)], true),
+          (
+            'the second block, after one that is damaged',
+            [block(Uint8List(20)), block(whole)],
+            false,
+          ),
+          (
+            'a field that goes beyond its block',
+            [block(Uint8List.sublistView(whole, 0, whole.length - 6))],
+            false,
+          ),
+        ]) {
+          final bytes = withBlocks(blocks);
+          final reason = '$what, ${endian == Endian.big ? 'MM' : 'II'}';
+          final descriptor = await ui.ImageDescriptor.encoded(
+            await ui.ImmutableBuffer.fromUint8List(bytes),
+          );
+          expect(descriptor.width, isTurned ? 384 : 512, reason: reason);
+          expect(
+            sizeOf(await repository.load(write('$reason.jpg', bytes))),
+            (descriptor.width, descriptor.height),
+            reason: reason,
+          );
+        }
+      }
     });
 
     test('returns a JPG byte for byte', () async {
