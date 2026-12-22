@@ -428,9 +428,13 @@ class SortController extends Notifier<SortUiState> {
         if (ref.mounted) state = state.copyWith(progress: progress);
       });
 
+  /// Completes once Review knows where the last sort has put the photos.
+  Future<void> get toldReview => _toldReview;
+  Future<void> _toldReview = Future.value();
+
   /// Review may show some of the photos that were moved, or the folder that
   /// they were copied to.
-  Future<void> _tellReview(List<FileMove> moves) => ref
+  Future<void> _tellReview(List<FileMove> moves) => _toldReview = ref
       .read(cullControllerProvider.notifier)
       .catchUp(state.outputPath ?? state.inputPath!, moves: moves);
 }

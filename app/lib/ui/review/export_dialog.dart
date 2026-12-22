@@ -37,9 +37,13 @@ class _ExportDialog extends ConsumerWidget {
       canPop: export.phase != ExportPhase.running &&
           (result == null || _isComplete(result)),
       child: switch (export.phase) {
-        ExportPhase.idle || ExportPhase.error => _Choice(export.message),
+        // Every try starts afresh, with the folder that is open by then. One
+        // can fail before the progress has come into view.
+        ExportPhase.idle ||
+        ExportPhase.error =>
+          _Choice(key: ObjectKey(export), problem: export.message),
         ExportPhase.running => _Progress(export.progress),
-        ExportPhase.done => _Outcome(result!),
+        ExportPhase.done => _Outcome(result!, photos: export.photos),
       },
     );
   }
@@ -87,7 +91,7 @@ class _Step extends StatelessWidget {
 /// What to copy, and then where to. Comes back with the reason when the export
 /// could not even begin.
 class _Choice extends ConsumerStatefulWidget {
-  const _Choice(this.problem);
+  const _Choice({super.key, required this.problem});
 
   final String? problem;
 
@@ -98,6 +102,10 @@ class _Choice extends ConsumerStatefulWidget {
 class _ChoiceState extends ConsumerState<_Choice> {
   late bool _jpgs = ref.read(prefsServiceProvider).exportJpgs;
   late bool _sidecars = ref.read(prefsServiceProvider).exportSidecars;
+
+  /// The folder that this is about, whichever is open by the time that the
+  /// place for the copies is chosen.
+  late final String _folder;
   late final List<PhotoPair> _kept;
   bool _picking = false;
 
@@ -107,10 +115,11 @@ class _ChoiceState extends ConsumerState<_Choice> {
   @override
   void initState() {
     super.initState();
-    final state = ref.read(cullControllerProvider);
+    final review = ref.read(cullControllerProvider);
+    _folder = review.dir!.path;
     _kept = [
-      for (final photo in state.pairs)
-        if (state.flagOf(photo) == CullFlag.keep) photo,
+      for (final photo in review.pairs)
+        if (review.flagOf(photo) == CullFlag.keep) photo,
     ];
   }
 
@@ -133,6 +142,7 @@ class _ChoiceState extends ConsumerState<_Choice> {
     }
     unawaited(
       ref.read(exportControllerProvider.notifier).run(
+            folder: _folder,
             destination: destination,
             includeJpgs: _jpgs,
             includeSidecars: _sidecars,
@@ -153,18 +163,23 @@ class _ChoiceState extends ConsumerState<_Choice> {
         .bodyMedium
         ?.copyWith(color: AppColors.inkMuted);
 
+    // Only a folder that took the place of another can have none.
+    final hasKept = _kept.isNotEmpty;
     return _Step(
-      title: 'Export ${countOf(_kept.length, 'kept photo')}',
+      title: hasKept
+          ? 'Export ${countOf(_kept.length, 'kept photo')}'
+          : 'No kept photos yet',
       content: [
         if (problem != null) ...[
           MessageBanner(message: problem, tone: MessageTone.problem),
           const SizedBox(height: 16),
         ],
-        Text(
-          'Copies them to a folder you choose. The originals stay where they '
-          'are.',
-          style: muted,
-        ),
+        if (hasKept)
+          Text(
+            'Copies them to a folder you choose. The originals stay where they '
+            'are.',
+            style: muted,
+          ),
         if (matchingJpgs > 0) ...[
           const SizedBox(height: 8),
           _Option(
@@ -206,7 +221,7 @@ class _ChoiceState extends ConsumerState<_Choice> {
         ),
         FilledButton(
           autofocus: true,
-          onPressed: _picking ? null : _pickAndExport,
+          onPressed: _picking || !hasKept ? null : _pickAndExport,
           child: const Text('Choose a folder and export'),
         ),
       ],
@@ -327,12 +342,14 @@ class _ProgressState extends ConsumerState<_Progress> {
 }
 
 class _Outcome extends ConsumerWidget {
-  const _Outcome(this.result);
+  const _Outcome(this.result, {required this.photos});
 
   final ExportResult result;
 
-  /// [photos] is how many were to be exported, each as one file or more.
-  String _titleFor(int photos) {
+  /// How many were to be exported, each as one file or more.
+  final int photos;
+
+  String get _title {
     if (result.stoppedReason != null || result.cancelled) {
       return 'The export was stopped';
     }
@@ -360,7 +377,7 @@ class _Outcome extends ConsumerWidget {
     final ExportResult(:copied, :alreadyThere) = result;
     final failed = result.failures.length;
     return _Step(
-      title: _titleFor(ref.read(cullControllerProvider).keptCount),
+      title: _title,
       content: [
         if (result.stoppedReason case final reason?) ...[
           MessageBanner(message: reason, tone: MessageTone.problem),

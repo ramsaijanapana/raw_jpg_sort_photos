@@ -20,6 +20,7 @@ void main() {
   ExportController export() => app.read(exportControllerProvider.notifier);
 
   Future<void> run([Directory? destination]) => export().run(
+        folder: shoot.path,
         destination: (destination ?? selects).path,
         includeJpgs: true,
         includeSidecars: true,
@@ -123,6 +124,73 @@ void main() {
     expect(now().result!.copied, 2);
     expect(now().result!.failures, isEmpty);
     expect(namesIn(selects), ['IMG_1.ARW', 'IMG_1.JPG']);
+  });
+
+  test('copies nothing of a folder that has given way to another', () async {
+    final cull = app.read(cullControllerProvider.notifier);
+    final other = tempFolder();
+    put(other, 'B_1.JPG');
+    put(other, 'cull_session.json', '{"B_1":"keep"}');
+    // Before and while it is read. Either way, it counts from now on.
+    for (final isRead in [true, false]) {
+      await cull.openFolder(shoot.path);
+      final opening = cull.openFolder(other.path);
+      if (isRead) await opening;
+      await run();
+      expect(app.read(cullControllerProvider).dir!.path, other.path);
+      expect(now().phase, ExportPhase.error);
+      expect(
+        now().message,
+        'Nothing was exported. Another folder, “${p.basename(other.path)}”, '
+        'has been opened in the meantime.',
+      );
+      expect(namesIn(selects), isEmpty);
+      await opening;
+    }
+
+    // One that can’t be opened has not taken its place.
+    await cull.openFolder(shoot.path);
+    final failing = cull.openFolder(p.join(other.path, 'gone'));
+    await run();
+    await failing;
+    expect(now().result!.copied, 2);
+  });
+
+  test('waits until Review knows where a sort has put the photos', () async {
+    final sort = app.read(sortControllerProvider.notifier);
+    for (var i = 6; i <= 300; i++) {
+      put(shoot, 'IMG_$i.ARW');
+    }
+    await sort.setInput(shoot.path);
+    final over = until(
+      () => app.read(sortControllerProvider).phase == SortPhase.done,
+    );
+    final sorting = sort.start();
+    await over;
+    await run();
+    await sorting;
+    expect(now().result!.failures, isEmpty);
+    expect(namesIn(selects), ['IMG_1.ARW', 'IMG_1.JPG']);
+
+    // A folder that is read again for another reason is still the same, too.
+    final reading = app.read(cullControllerProvider.notifier).reload();
+    await run();
+    await reading;
+    expect(now().result!.alreadyThere, 2);
+  });
+
+  test('says how many photos it was about, whatever is open by then', () async {
+    final other = tempFolder();
+    put(other, 'B_1.JPG');
+    final cull = app.read(cullControllerProvider.notifier);
+    await cull.setFlagAt(3, CullFlag.keep);
+    late final Future<void> opening;
+    atFirstPhoto(() => opening = cull.openFolder(other.path));
+    await run();
+    await opening;
+    expect(app.read(cullControllerProvider).keptCount, 0);
+    expect(now().photos, 2);
+    expect(now().result!.copied, 4);
   });
 
   test('does not double the photos in the folder that is reviewed', () async {

@@ -13,16 +13,18 @@ import 'harness.dart';
 
 /// Lets a test hold the export at any step.
 class _FakeExport extends ExportController {
-  ({String destination, bool jpgs, bool sidecars})? started;
+  ({String folder, String destination, bool jpgs, bool sidecars})? started;
   bool stopped = false;
 
   @override
   Future<void> run({
+    required String folder,
     required String destination,
     required bool includeJpgs,
     required bool includeSidecars,
   }) async {
     started = (
+      folder: folder,
       destination: destination,
       jpgs: includeJpgs,
       sidecars: includeSidecars,
@@ -40,8 +42,11 @@ class _FakeExport extends ExportController {
             SortProgress(current: current, total: total, fileName: fileName),
       );
 
-  void finish(ExportResult result) =>
-      state = ExportUiState(phase: ExportPhase.done, result: result);
+  void finish(ExportResult result, {int photos = 3}) => state = ExportUiState(
+        phase: ExportPhase.done,
+        result: result,
+        photos: photos,
+      );
 
   void fail(String message) =>
       state = ExportUiState(phase: ExportPhase.error, message: message);
@@ -180,6 +185,7 @@ void main() {
       expect(jpgs.value, isFalse);
       await tester.tap(start);
       await review.settle();
+      expect(export.started!.folder, folder.path);
       expect(export.started!.destination, '/photos/Selects');
       expect(export.started!.jpgs, isFalse);
       expect(export.started!.sidecars, isTrue);
@@ -425,6 +431,118 @@ void main() {
     await review.settle();
     expect(start, findsOneWidget);
     expect(find.textContaining('Nothing was exported'), findsNothing);
+  });
+
+  group('when another folder is open by the time a place was chosen', () {
+    /// Asks for the photos kept in one folder. Before the answer gets there,
+    /// [next] is open in its place.
+    Future<ReviewTester> exportLate(WidgetTester tester, Directory next) async {
+      final review = await ReviewTester.pump(
+        tester,
+        folder: makeShoot(5, decisions: {1: 'keep', 2: 'keep', 4: 'keep'}),
+      );
+      await tester.tap(find.text('Export 3 kept'));
+      await review.settle();
+      await review.open(next);
+      review.filePick.path = makeShoot(0).path;
+      await tester.tap(start);
+      await review.catchUp(
+        () =>
+            review.container.read(exportControllerProvider).phase ==
+            ExportPhase.error,
+      );
+      await review.settle();
+      expect(
+        inDialog(
+          'Nothing was exported. Another folder, “${p.basename(next.path)}”, '
+          'has been opened in the meantime.',
+        ),
+        findsOneWidget,
+      );
+      expect(Directory(review.filePick.path!).listSync(), isEmpty);
+      return review;
+    }
+
+    testWidgets('the dialog says so, and offers the photos of that one',
+        (tester) async {
+      final review = await exportLate(
+        tester,
+        makeShoot(4, jpgOnly: {1, 2, 3, 4}, decisions: {2: 'keep', 3: 'keep'}),
+      );
+      expect(inDialog('Export 2 kept photos'), findsOneWidget);
+      await tester.tap(start);
+      await review.catchUp(
+        () =>
+            review.container.read(exportControllerProvider).phase ==
+            ExportPhase.done,
+      );
+      await review.settle();
+      expect(inDialog('2 photos exported'), findsOneWidget);
+      expect(
+        [
+          for (final file in Directory(review.filePick.path!).listSync())
+            p.basename(file.path),
+        ],
+        unorderedEquals(['DSC0002.JPG', 'DSC0003.JPG']),
+      );
+    });
+
+    testWidgets('it has nothing to offer when none is kept there',
+        (tester) async {
+      final review = await exportLate(tester, makeShoot(2));
+      expect(inDialog('No kept photos yet'), findsOneWidget);
+      expect(find.textContaining('Export 0'), findsNothing);
+      expect(find.textContaining('Copies them'), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.ancestor(of: start, matching: find.byType(FilledButton)),
+            )
+            .enabled,
+        isFalse,
+      );
+      await tester.tap(find.text('Cancel'));
+      await review.settle();
+      expect(dialog, findsNothing);
+    });
+  });
+
+  testWidgets('an export that fails at once can be tried again',
+      (tester) async {
+    final folder = makeShoot(2, decisions: {1: 'keep'});
+    final review = await ReviewTester.pump(tester, folder: folder);
+    await tester.tap(find.text('Export 1 kept'));
+    await review.settle();
+    review.filePick.path = folder.path;
+    // Faster than the screen, which never gets to show that it was running.
+    await tester.runAsync(() async {
+      await tester.tap(start);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await review.settle();
+    expect(find.textContaining('You are reviewing the photos'), findsOneWidget);
+
+    review.filePick.path = makeShoot(0).path;
+    // With the keyboard, too.
+    await review.press(LogicalKeyboardKey.enter);
+    await review.catchUp(
+      () =>
+          review.container.read(exportControllerProvider).phase ==
+          ExportPhase.done,
+    );
+    await review.settle();
+    expect(inDialog('1 photo exported'), findsOneWidget);
+  });
+
+  testWidgets('the outcome is about the photos that were copied, whatever is '
+      'open by then', (tester) async {
+    final (review, export) = await open(tester);
+    await tester.tap(start);
+    await review.settle();
+    await review.open(makeShoot(2, decisions: {1: 'keep'}));
+    export.finish(_copied);
+    await review.settle();
+    expect(inDialog('3 photos exported'), findsOneWidget);
   });
 
   for (final (size, textScale) in [

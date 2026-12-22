@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show ObjectKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -72,6 +73,8 @@ Future<ProviderContainer> pumpApp(
   addTearDown(container.dispose);
   await tester.pumpWidget(
     UncontrolledProviderScope(
+      // A test that starts the app twice gets nothing of the first one.
+      key: ObjectKey(container),
       container: container,
       child: const PhotoSorterApp(),
     ),
