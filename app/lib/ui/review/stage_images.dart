@@ -50,19 +50,25 @@ typedef PreviewListener = ProviderSubscription<AsyncValue<PreviewData?>>
     Function(String path, void Function(AsyncValue<PreviewData?>) onChange);
 
 /// Decodes the photo on the stage, then the ones likely to come next, so that
-/// moving on shows them at once.
+/// moving on shows them at once. Photos that were on it a moment ago stay
+/// decoded, because comparing them means going back and forth.
 ///
 /// Kept out of Flutter's image cache on purpose. A single photo at full size
 /// fills that cache and would push every thumbnail out of it.
 class StageImages {
-  StageImages(this._listen);
+  StageImages(this._listen, {int? seenBudget})
+      : _seenBudget = seenBudget ?? _defaultSeenBudget;
 
   final PreviewListener _listen;
+
+  /// How many bytes the photos seen before may take up.
+  final int _seenBudget;
 
   /// How many photos are read or decoded ahead at the same time. A read can't
   /// be called off, so the photo on the stage may come on top of them.
   static const _maxAhead = 2;
 
+  /// The photos needed longest ago come first.
   final _slots = <String, _Slot>{};
   List<StageRequest> _wanted = const [];
   Size _stage = Size.zero;
@@ -75,7 +81,7 @@ class StageImages {
   _Slot _slot(String path) => _slots.putIfAbsent(path, _Slot.new);
 
   /// Loads the [wanted] photos for a stage of [stage] pixels, the one on it
-  /// first, and lets go of all others. [spare] is kept if it is there but not
+  /// first, and sets all others aside. [spare] is kept if it is there but not
   /// loaded for its own sake.
   void update(
     List<StageRequest> wanted, {
@@ -84,18 +90,35 @@ class StageImages {
   }) {
     _wanted = wanted;
     _stage = stage;
-    final keep = {for (final request in wanted) request.path, ?spare};
-    _slots.removeWhere((path, slot) {
-      if (keep.contains(path)) return false;
-      slot.release();
-      return true;
-    });
+    _setAside({for (final request in wanted) request.path, ?spare});
     // The photo on the stage may be zoomed again any moment. The others give
     // the memory back.
     for (final request in wanted.skip(1)) {
       if (!request.full) _slots[request.path]?.releaseFull();
     }
     _loadNext();
+  }
+
+  /// Reduces all photos but the [needed] ones to what it takes to show them
+  /// again at once, and lets go of the oldest when they still take up too much.
+  void _setAside(Set<String> needed) {
+    for (final path in needed) {
+      final slot = _slots.remove(path);
+      if (slot != null) _slots[path] = slot;
+    }
+    var bytes = 0;
+    for (final path in _slots.keys.toList().reversed) {
+      if (needed.contains(path)) continue;
+      final slot = _slots[path]!;
+      final fitted = slot.photo.value.fitted;
+      if (fitted != null) bytes += fitted.width * fitted.height * 4;
+      if (fitted == null || slot.busy || bytes > _seenBudget) {
+        slot.release();
+        _slots.remove(path);
+      } else {
+        slot.setAside();
+      }
+    }
   }
 
   void dispose() {
@@ -119,28 +142,28 @@ class StageImages {
 
   /// Takes the next step towards showing the photo of [request], if any.
   void _advance(StageRequest request, _Slot slot, {required bool onStage}) {
-    if (!slot.opened) return _read(request.path, slot);
-    final size = slot.photo.value.size;
-    if (size == null || slot.photo.value.unavailable) return;
+    final StagePhoto(:size, :full, :unavailable) = slot.photo.value;
+    if (unavailable) return;
+    if (size == null) return _read(request.path, slot);
 
-    if (request.full &&
-        slot.photo.value.full == null &&
+    final closeUp = request.full &&
+        full == null &&
         !slot.fullFailed &&
-        (onStage || _hasRoomFor(size))) {
-      unawaited(_decode(slot, null));
-      return;
-    }
+        (onStage || _hasRoomFor(size));
     final fitted = fitWithin(size, _stage);
     // A small preview is enlarged by the screen. Decoding it to more pixels
     // than it has would only cost memory.
     final target = fitted.width < size.width ? fitted : size;
-    if (slot.fittedSize != target) unawaited(_decode(slot, target));
+    if (!closeUp && slot.fittedSize == target) return;
+
+    // A photo that was set aside is as sharp as before. Its file is needed
+    // again only for another size.
+    if (slot.preview == null) return _read(request.path, slot);
+    unawaited(_decode(slot, closeUp ? null : target));
   }
 
   void _read(String path, _Slot slot) {
-    slot
-      ..opened = true
-      ..busy = true;
+    slot.busy = true;
     _loads++;
     slot.subscription = _listen(path, (value) {
       // A failed read may be tried again while its error is known already.
@@ -197,14 +220,18 @@ class StageImages {
     TargetPlatform.android || TargetPlatform.iOS => 200 * 1024 * 1024,
     _ => 800 * 1024 * 1024,
   };
+
+  /// Room for about 70 photos in a window of 1720 x 1000 pixels, and for 10 on
+  /// a whole 4K screen or on a phone.
+  static final int _defaultSeenBudget = switch (defaultTargetPlatform) {
+    TargetPlatform.android || TargetPlatform.iOS => 48 * 1024 * 1024,
+    _ => 256 * 1024 * 1024,
+  };
 }
 
 /// One photo on its way to the stage.
 class _Slot {
   final photo = ValueNotifier(const StagePhoto());
-
-  /// Whether reading has started.
-  bool opened = false;
 
   /// Whether it is being read or decoded.
   bool busy = false;
@@ -217,19 +244,21 @@ class _Slot {
   Size? fittedSize;
   bool fullFailed = false;
 
-  /// Takes over what was read, also when that happens once more.
+  /// Takes over what was read, also when that happens once more. The photo
+  /// then stays in sight until it has been decoded again.
   void setPreview(PreviewData? data) {
     if (released) return;
     final before = photo.value;
     preview = data;
     fittedSize = null;
     fullFailed = false;
-    photo.value = data == null
-        ? const StagePhoto(unavailable: true)
-        : StagePhoto(
-            size: Size(data.width.toDouble(), data.height.toDouble()),
-          );
-    _disposeAfterFrame(before.fitted);
+    final size = data == null
+        ? null
+        : Size(data.width.toDouble(), data.height.toDouble());
+    final fitted = size == before.size ? before.fitted : null;
+    photo.value =
+        StagePhoto(size: size, fitted: fitted, unavailable: size == null);
+    if (fitted == null) _disposeAfterFrame(before.fitted);
     _disposeAfterFrame(before.full);
   }
 
@@ -255,6 +284,14 @@ class _Slot {
       );
       _disposeAfterFrame(before.fitted);
     }
+  }
+
+  /// Gives back everything but the photo as it was last fitted to the stage.
+  void setAside() {
+    releaseFull();
+    subscription?.close();
+    subscription = null;
+    preview = null;
   }
 
   void releaseFull() {

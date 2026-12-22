@@ -19,6 +19,15 @@ void main() {
   late ProviderContainer container;
   late StageImages images;
 
+  StageImages makeImages({int? seenBudget}) => StageImages(
+        (path, onChange) => container.listen(
+          previewProvider(path),
+          (_, value) => onChange(value),
+          fireImmediately: true,
+        ),
+        seenBudget: seenBudget,
+      );
+
   setUp(() async {
     reads = {};
     preview = await makePreview(600, 400);
@@ -30,13 +39,7 @@ void main() {
         ),
       ],
     );
-    images = StageImages(
-      (path, onChange) => container.listen(
-        previewProvider(path),
-        (_, value) => onChange(value),
-        fireImmediately: true,
-      ),
-    );
+    images = makeImages();
     addTearDown(() {
       images.dispose();
       container.dispose();
@@ -127,6 +130,71 @@ void main() {
     await wait();
     expect(images.photo('b').value.fitted, same(before));
     expect(reads, isEmpty);
+  });
+
+  test('shows photos seen a moment ago without reading them again', () async {
+    for (final path in ['a', 'b', 'c', 'd']) {
+      want([path]);
+      await finishReading(path);
+    }
+    reads.clear();
+    for (final path in ['c', 'b', 'a', 'd']) {
+      want([path]);
+      expect(images.photo(path).value.fitted, isNotNull, reason: path);
+    }
+    await wait();
+    expect(reads, isEmpty);
+  });
+
+  test('photos seen before hold on to neither file nor full size', () async {
+    want(['a'], full: true);
+    await finishReading('a');
+    expect(images.photo('a').value.full, isNotNull);
+
+    want(['b']);
+    await finishReading('b');
+    expect(images.photo('a').value.full, isNull);
+    expect(images.photo('a').value.fitted, isNotNull);
+    expect(container.exists(previewProvider('a')), isFalse);
+
+    // It stays in sight while it is read again to be looked at closely.
+    reads.clear();
+    want(['a'], full: true);
+    expect(reads.keys, ['a']);
+    expect(images.photo('a').value.fitted, isNotNull);
+    await finishReading('a');
+    expect(images.photo('a').value.full!.width, 600);
+    expect(images.photo('a').value.fitted, isNotNull);
+  });
+
+  test('a photo seen before is fitted to the stage as it is now', () async {
+    for (final path in ['a', 'b']) {
+      want([path]);
+      await finishReading(path);
+    }
+    images.update([const StageRequest('a')], stage: const Size(150, 150));
+    expect(images.photo('a').value.fitted!.width, 225);
+    await finishReading('a');
+    expect(images.photo('a').value.fitted!.width, 150);
+  });
+
+  test('forgets the photos seen longest ago when they get too many', () async {
+    images = makeImages(seenBudget: 2 * 225 * 150 * 4);
+    for (final path in ['a', 'b', 'c']) {
+      want([path]);
+      await finishReading(path);
+    }
+    // Seen again, so that b is the one seen longest ago.
+    want(['a']);
+    for (final path in ['d', 'e']) {
+      want([path]);
+      await finishReading(path);
+    }
+    bool isThere(String path) => images.photo(path).value.fitted != null;
+    expect(
+      {for (final path in ['a', 'b', 'c', 'd', 'e']) path: isThere(path)},
+      {'a': true, 'b': false, 'c': false, 'd': true, 'e': true},
+    );
   });
 
   test('says when there is nothing to show', () async {
