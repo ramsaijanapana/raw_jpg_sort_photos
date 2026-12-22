@@ -244,6 +244,7 @@ class FilterMenu extends ConsumerWidget {
       cullControllerProvider
           .select((s) => (filter: s.filter, count: s.countFor(s.filter))),
     );
+    final controller = ref.read(cullControllerProvider.notifier);
     final text = Theme.of(context).textTheme;
     return Semantics(
       container: true,
@@ -253,11 +254,12 @@ class FilterMenu extends ConsumerWidget {
         tooltip: 'Choose which photos to show',
         position: PopupMenuPosition.under,
         initialValue: filter,
-        onSelected: ref.read(cullControllerProvider.notifier).setFilter,
         itemBuilder: (context) => [
           for (final choice in CullFilter.values)
             PopupMenuItem(
               value: choice,
+              // As in the folder menu, the button may be gone by then.
+              onTap: () => controller.setFilter(choice),
               labelTextStyle: WidgetStatePropertyAll(
                 text.bodyMedium?.copyWith(
                   color: choice == filter ? AppColors.accent : AppColors.ink,
