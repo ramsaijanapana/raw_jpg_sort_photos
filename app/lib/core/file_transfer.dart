@@ -110,8 +110,20 @@ Future<bool> isTaken(String path) async =>
     await FileSystemEntity.type(path, followLinks: false) !=
     FileSystemEntityType.notFound;
 
+/// Whether [folder] is there to be read, and has not gone with its drive.
+Future<bool> isReachable(Directory folder) async {
+  try {
+    return await folder.exists();
+  } on FileSystemException {
+    return false;
+  }
+}
+
 /// Why a file does not get a name that was still free a moment ago.
 const nameTaken = 'Another file has taken its name';
+
+/// Why a file cannot join those it belongs with.
+const folderGone = 'The folder it belongs in is no longer there';
 
 Future<void> _moveToOtherDrive(File source, String target) async {
   final copy = await UnnamedCopy.of(source, target, checkEveryByte: true);
@@ -360,8 +372,6 @@ Future<String> explainFailure(File file, FileSystemException error) async {
   if (error is PathAccessException || _isWriteProtected(error)) {
     return 'This folder can’t be written to';
   }
-  if (error is PathNotFoundException) {
-    return 'The folder it belongs in is no longer there';
-  }
+  if (error is PathNotFoundException) return folderGone;
   return systemError.message;
 }

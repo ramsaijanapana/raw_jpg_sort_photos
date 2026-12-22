@@ -188,7 +188,7 @@ class _Undo {
       return true;
     } on FileSystemException catch (e) {
       problems[file.path] = await explainFailure(file, e);
-      _folderGone = !await folder.exists();
+      _folderGone = !await isReachable(folder);
       return false;
     }
   }

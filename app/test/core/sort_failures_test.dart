@@ -207,6 +207,31 @@ void main() {
         expect(photos, hasLength(result.rawCount));
       });
     }
+
+    test('is not taken to hold different photos', () async {
+      final out = tempFolder();
+      for (var i = 1; i <= 5; i++) {
+        put(shoot, 'IMG_$i.ARW');
+        put(out, 'RAW/IMG_$i.ARW', 'content of IMG_$i.ARW');
+      }
+
+      final result = await sortPhotos(
+        input: shoot,
+        output: out,
+        onProgress: (progress) {
+          if (progress.current == 3) out.renameSync('${out.path}-away');
+        },
+      );
+      Directory('${out.path}-away').renameSync(out.path);
+
+      expect(result.stoppedReason, contains('destination'));
+      expect(result.conflicts, isEmpty);
+      expect(result.alreadyThere, 2);
+      expect(
+        result.failures.single.reason,
+        'The folder it belongs in is no longer there',
+      );
+    });
   });
 
   group('a sort that cannot start', () {

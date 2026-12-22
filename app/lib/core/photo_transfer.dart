@@ -380,8 +380,12 @@ class PhotoTransfer {
     // What is in the way may have come in just before.
     await _finishing;
     try {
-      final same =
-          await sameContent(file.file, p.join(file.folder.path, occupant));
+      final folder = file.folder.path;
+      final same = await sameContent(file.file, p.join(folder, occupant));
+      // What went away with its folder is not a different photo.
+      if (!same && !await isReachable(Directory(folder))) {
+        throw FileSystemException(folderGone, folder);
+      }
       return file._compared[number] = same ? _Place.same : _Place.different;
     } on FileSystemException catch (e) {
       await _fail(file, e);
@@ -487,20 +491,12 @@ class PhotoTransfer {
     if (isDiskFull(error)) {
       stoppedReason = 'The disk is full. Free some space, then start again. '
           'What is already there will not be copied twice.';
-    } else if (!await _isReachable(source)) {
+    } else if (!await isReachable(source)) {
       stoppedReason = 'The folder with the photos is gone. Its drive may have '
           'been disconnected.';
-    } else if (!await _isReachable(destination)) {
+    } else if (!await isReachable(destination)) {
       stoppedReason = 'The destination folder is gone. Its drive may have been '
           'disconnected.';
-    }
-  }
-
-  static Future<bool> _isReachable(Directory folder) async {
-    try {
-      return await folder.exists();
-    } on FileSystemException {
-      return false;
     }
   }
 }
