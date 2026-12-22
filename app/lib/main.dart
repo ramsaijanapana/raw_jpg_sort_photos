@@ -30,6 +30,14 @@ Future<void> main() async {
       (Platform.isLinux || Platform.isMacOS || Platform.isWindows);
   final isTest = Platform.environment['FLUTTER_TEST'] == 'true';
 
+  if (isDesktop) {
+    // Room for the thumbnails of a whole shoot, so that jumping back in it does
+    // not mean to wait for them again. Phones do not have that much memory.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 4000
+      ..maximumSizeBytes = 256 << 20;
+  }
+
   if (isDesktop && !isTest) {
     try {
       await windowManager.ensureInitialized();
