@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/cull_session.dart';
 import '../core/models.dart';
 import '../core/scanner.dart';
 import '../services/folder_access_service.dart';
 import '../services/prefs_service.dart';
+import 'folder_paths.dart';
 import 'preview_cache.dart';
 
 export 'preview_cache.dart';
@@ -166,7 +169,18 @@ const _maxUndo = 200;
 class CullController extends Notifier<CullState> {
   Timer? _advanceTimer;
   int _openGeneration = 0;
+
+  /// The reading of a folder that was asked for last.
+  Future<void> _opening = Future.value();
+
   SessionWriter? _writer;
+
+  /// The decisions in the file, as far as is known. These are the very same
+  /// object as those on the screen when there is nothing left to save.
+  Map<String, CullFlag> _saved = const {};
+
+  /// How many times saving was asked for.
+  int _saves = 0;
 
   final List<({String id, CullFlag previous})> _undoStack = [];
 
@@ -183,28 +197,81 @@ class CullController extends Notifier<CullState> {
   // ---- Opening -------------------------------------------------------------
 
   /// Opens the folder at [path] and goes to its first undecided photo.
-  Future<void> openFolder(String path) => _open(path);
+  ///
+  /// Decisions that could not be saved are lost, so ask first.
+  Future<void> openFolder(String path) => _opening = _open(path);
 
-  /// Reads the open folder again, staying on the current photo. Used after
-  /// its files were moved.
+  /// Reads the open folder again, staying on the current photo.
+  ///
+  /// Decisions that could not be saved are lost, so ask first.
   Future<void> reload() async {
     final dir = state.dir;
-    if (dir != null) await _open(dir.path, stayOn: state.currentPair?.id);
+    if (dir != null) await (_opening = _open(dir.path, stay: true));
   }
 
-  Future<void> _open(String path, {String? stayOn}) async {
-    _advanceTimer?.cancel();
+  /// Reads the open folder again if photos were brought to [folder], or were
+  /// moved within it by [moves], and that concerns any that are on show here.
+  ///
+  /// Decisions, undo and the current photo stay what they are, even if the
+  /// photos go by other ids from now on.
+  Future<void> catchUp(
+    String folder, {
+    List<FileMove> moves = const [],
+  }) async {
+    Directory? dir;
+    bool isOpen;
+    do {
+      // A folder that is just being read may be read while photos move.
+      while (state.loading) {
+        await _opening;
+        if (!ref.mounted) return;
+      }
+      dir = state.dir;
+      if (dir == null || !await sharePhotos(dir.path, folder)) return;
+      isOpen = await realPath(dir.path) == await realPath(folder);
+      if (!ref.mounted) return;
+      // Another folder can have been opened since the first question.
+    } while (state.loading || state.dir != dir);
+
+    // Relative to the folder, which can be open under another name.
+    String placeOf(String path) => p.relative(path, from: folder);
+    await (_opening = _open(
+      dir.path,
+      stay: true,
+      moved: {
+        if (isOpen)
+          for (final move in moves) placeOf(move.from): placeOf(move.to),
+      },
+    ));
+  }
+
+  /// Reads the folder at [path], and stays on the current photo if [stay].
+  ///
+  /// [moved] is set when the app itself has changed the open folder. It has
+  /// the new place of every photo that was moved, by the old one.
+  Future<void> _open(
+    String path, {
+    bool stay = false,
+    Map<String, String>? moved,
+  }) async {
     final generation = ++_openGeneration;
     bool stale() => generation != _openGeneration || !ref.mounted;
 
-    state = state.copyWith(loading: true, error: null, notice: null);
+    final again = state.dir != null && p.equals(state.dir!.path, path);
+    final gaveUp = state.saveFailed;
+    final known = gaveUp ? state.flags : _saved;
+    state = moved == null
+        ? state.copyWith(loading: true, error: null, notice: null)
+        : state.copyWith(loading: true);
 
     final dir = Directory(path);
     final List<PhotoPair> pairs;
     final CullSession session;
+    final int savesBefore;
     try {
       await ref.read(folderAccessProvider).restore(path);
       pairs = await scanPhotos(dir);
+      savesBefore = _saves;
       session = await CullSession.load(dir);
     } catch (_) {
       if (stale()) return;
@@ -217,34 +284,103 @@ class CullController extends Notifier<CullState> {
     }
     if (stale()) return;
 
+    final before = state;
+    final newIds = again
+        ? _newIds(before.pairs, pairs, folder: path, moved: moved ?? const {})
+        : const <String, String>{};
+    // The file counts, except for decisions that were made while it was read.
+    // But when photos were moved, it can have been written under old ids since,
+    // and the screen knows better about every photo it shows.
+    final newer = {
+      for (final MapEntry(key: id, value: newId) in newIds.entries)
+        if (moved != null || before.flags[id] != known[id]) id: newId,
+    };
+    final flags = Map.of(session.flags);
+    newer.keys.forEach(flags.remove);
+    newer.forEach((id, newId) {
+      if (before.flags[id] case final flag?) flags[newId] = flag;
+    });
+    final isSaved = !again ||
+        _saves == savesBefore && mapEquals(flags, session.flags);
+
+    final undoable = [
+      for (final (:id, :previous) in _undoStack)
+        if (newIds[id] case final newId?) (id: newId, previous: previous),
+    ];
+    _undoStack
+      ..clear()
+      ..addAll(undoable);
+
+    // A decision on the last photo must not lead past the first one here.
+    if (!stay) _advanceTimer?.cancel();
     // Another card can hold different photos under the very same paths.
     ref.read(previewRepositoryProvider).clear();
-    if (stayOn == null) _undoStack.clear();
     _writer = SessionWriter(dir);
-
-    final flags = Map<String, CullFlag>.unmodifiable(session.flags);
-    var index = stayOn == null
-        ? pairs.indexWhere((photo) => !flags.containsKey(photo.id))
-        : pairs.indexWhere((photo) => photo.id == stayOn);
-    if (index < 0) index = 0;
-
     state = state.copyWith(
       dir: dir,
       pairs: List.unmodifiable(pairs),
-      flags: flags,
-      index: index,
-      filter: stayOn == null ? CullFilter.all : null,
+      flags: Map.unmodifiable(flags),
+      index: stay
+          ? _whereToStay(before, pairs, newIds)
+          : _firstOf(pairs, (photo) => !flags.containsKey(photo.id)),
+      filter: stay ? null : CullFilter.all,
       canUndo: _undoStack.isNotEmpty,
       loading: false,
-      notice: session.loadIssue,
-      saveFailed: false,
+      notice: session.loadIssue ??
+          (!again && before.saveFailed && !gaveUp
+              ? _notSavedIn(before.dir!)
+              : before.notice),
+      saveFailed: isSaved ? false : null,
     );
+    _saved = isSaved ? state.flags : session.flags;
+    if (!isSaved) await _save();
 
     try {
       await ref.read(prefsServiceProvider).setLastCullDir(path);
     } catch (_) {
       // Not being able to offer "Resume" next time is no reason to fail.
     }
+  }
+
+  static String _notSavedIn(Directory folder) =>
+      'Your latest decisions in “${p.basename(folder.path)}” could not be '
+      'saved.';
+
+  /// The ids that the photos [before] have among those [after] the [folder]
+  /// was read again, without those that are gone. [moved] has the new places
+  /// of photos by their old ones.
+  static Map<String, String> _newIds(
+    List<PhotoPair> before,
+    List<PhotoPair> after, {
+    required String folder,
+    required Map<String, String> moved,
+  }) {
+    String placeOf(PhotoPair photo) =>
+        p.relative(photo.primary.path, from: folder);
+    final idAt = {for (final photo in after) placeOf(photo): photo.id};
+    return {
+      for (final photo in before)
+        if (placeOf(photo) case final place)
+          photo.id: ?idAt[moved[place] ?? place],
+    };
+  }
+
+  /// The photo that was on the screen, or if it is gone, the nearest one.
+  static int _whereToStay(
+    CullState before,
+    List<PhotoPair> after,
+    Map<String, String> newIds,
+  ) {
+    final nearest = before.pairs
+        .skip(before.index)
+        .followedBy(before.pairs.take(before.index).toList().reversed);
+    final id = nearest.map((photo) => newIds[photo.id]).nonNulls.firstOrNull;
+    return _firstOf(after, (photo) => photo.id == id);
+  }
+
+  static int _firstOf(List<PhotoPair> photos, bool Function(PhotoPair) test) {
+    final index = photos.indexWhere(test);
+    return index < 0 ? 0 : index;
   }
 
   void dismissNotice() => state = state.copyWith(notice: null, error: null);
@@ -368,13 +504,45 @@ class CullController extends Notifier<CullState> {
     return Map.unmodifiable(flags);
   }
 
-  Future<void> _save() async {
+  // ---- Saving --------------------------------------------------------------
+
+  /// Saves what is not saved yet. Completes with false when there still are
+  /// decisions that exist nowhere but on the screen.
+  Future<bool> finishSaving() async {
+    if (identical(state.flags, _saved)) return true;
+    // Once a card was gone, another one can be in its place.
+    if (state.saveFailed && !await _isStillHere()) return false;
+    return ref.mounted && await _save();
+  }
+
+  /// Whether any photo of the open folder can be found.
+  Future<bool> _isStillHere() async {
+    final some = {state.pairs.firstOrNull, state.currentPair};
+    for (final photo in some.nonNulls) {
+      try {
+        if (await photo.primary.exists()) return true;
+      } on FileSystemException {
+        // Nor can it be found on a drive that does not answer.
+      }
+    }
+    return false;
+  }
+
+  /// Returns whether it worked.
+  Future<bool> _save() async {
     final writer = _writer;
-    if (writer == null) return;
-    final saved = await writer.write(state.flags);
-    // Ignore the outcome if another folder was opened meanwhile.
-    if (!ref.mounted || writer != _writer) return;
-    if (state.saveFailed == saved) state = state.copyWith(saveFailed: !saved);
+    if (writer == null) return true;
+    _saves++;
+    final flags = state.flags;
+    final saved = await writer.write(flags);
+    if (!ref.mounted) return saved;
+    if (writer == _writer) {
+      if (saved) _saved = flags;
+      if (state.saveFailed == saved) state = state.copyWith(saveFailed: !saved);
+    } else if (!saved && !p.equals(writer.folder.path, state.dir!.path)) {
+      state = state.copyWith(notice: _notSavedIn(writer.folder));
+    }
+    return saved;
   }
 
   void _scheduleAdvance() {

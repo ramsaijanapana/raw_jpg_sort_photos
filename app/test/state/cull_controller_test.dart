@@ -1,259 +1,610 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:photo_sorter/core/cull_session.dart';
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/core/sorter.dart';
+import 'package:photo_sorter/services/folder_access_service.dart';
 import 'package:photo_sorter/services/prefs_service.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
 
-/// Returns a [ProviderContainer] with a no-op [PrefsService] override.
-Future<ProviderContainer> makeContainer() async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
-  final container = ProviderContainer(
-    overrides: [prefsServiceProvider.overrideWithValue(PrefsService(prefs))],
-  );
-  return container;
-}
+import 'state_support.dart';
 
 void main() {
-  group('goto with empty pairs (P0-4 regression)', () {
-    test('End / Home / nav do not throw when no folder is open', () async {
-      final container = await makeContainer();
-      addTearDown(container.dispose);
-      final ctrl = container.read(cullControllerProvider.notifier);
+  late ProviderContainer app;
+  late Directory shoot;
 
-      // No folder open → pairs is empty. These must not throw (clamp(0, -1)).
-      expect(() => ctrl.goto(0), returnsNormally); // Home
-      expect(() => ctrl.goto(-1), returnsNormally); // End-ish (length - 1)
-      expect(() => ctrl.goto(1000), returnsNormally);
-      expect(() => ctrl.nav(1), returnsNormally);
-      expect(() => ctrl.nav(-1), returnsNormally);
+  CullState now() => app.read(cullControllerProvider);
+  CullController cull() => app.read(cullControllerProvider.notifier);
+  SlowDrive drive() => app.read(folderAccessProvider) as SlowDrive;
 
-      expect(container.read(cullControllerProvider).index, 0);
+  /// The photo on the screen.
+  String? shown() => now().currentPair?.id;
+
+  /// What the file says.
+  Map<String, dynamic> savedIn(Directory folder) {
+    final file = File(p.join(folder.path, cullSessionFileName));
+    return file.existsSync()
+        ? jsonDecode(file.readAsStringSync()) as Map<String, dynamic>
+        : const {};
+  }
+
+  /// Puts `IMG_1.ARW` to `IMG_<count>.ARW` into [folder], with [decisions]
+  /// from an earlier time.
+  void fill(
+    Directory folder,
+    int count, {
+    Map<String, String> decisions = const {},
+  }) {
+    for (var i = 1; i <= count; i++) {
+      put(folder, 'IMG_$i.ARW');
+    }
+    if (decisions.isNotEmpty) {
+      put(folder, cullSessionFileName, jsonEncode(decisions));
+    }
+  }
+
+  Future<void> open(int count, {Map<String, String> decisions = const {}}) {
+    fill(shoot, count, decisions: decisions);
+    return cull().openFolder(shoot.path);
+  }
+
+  /// Makes [folder] refuse to take decisions until the result is deleted.
+  Directory refuseDecisions(Directory folder) {
+    final file = File(p.join(folder.path, cullSessionFileName));
+    if (file.existsSync()) file.deleteSync();
+    return Directory(file.path)..createSync();
+  }
+
+  /// Longer than it takes to go to the next photo.
+  Future<void> longEnough() => Future.delayed(advanceDelay * 3);
+
+  setUp(() async {
+    shoot = tempFolder();
+    app = await startApp(
+      overrides: [
+        folderAccessProvider
+            .overrideWith((ref) => SlowDrive(ref.read(prefsServiceProvider))),
+      ],
+    );
+  });
+
+  group('A folder', () {
+    test('opens at the first photo that is not decided on', () async {
+      await open(4, decisions: {'IMG_1': 'keep', 'IMG_2': 'skip'});
+      expect(now().dir!.path, shoot.path);
+      expect(now().pairs, hasLength(4));
+      expect(shown(), 'IMG_3');
+      expect((now().keptCount, now().skipCount, now().undecidedCount), (1, 1, 2));
+      expect(now().loading, isFalse);
+      expect(app.read(prefsServiceProvider).lastCullDir, shoot.path);
+    });
+
+    test('opens at the first photo when all are decided on', () async {
+      await open(2, decisions: {'IMG_1': 'keep', 'IMG_2': 'skip'});
+      expect(shown(), 'IMG_1');
+    });
+
+    test('that can’t be read leaves the open one as it is', () async {
+      await open(3);
+      cull().goto(1);
+      await cull().openFolder(p.join(shoot.path, 'gone'));
+      expect(
+        now().error,
+        'This folder can’t be opened. It may have been moved, or its drive '
+        'may be disconnected.',
+      );
+      expect(now().loading, isFalse);
+      expect(now().dir!.path, shoot.path);
+      expect(shown(), 'IMG_2');
+      await cull().keep();
+      expect(savedIn(shoot), {'IMG_2': 'keep'});
+
+      cull().dismissNotice();
+      expect(now().error, isNull);
+    });
+
+    test('is not replaced by one that was asked for before it', () async {
+      final first = tempFolder();
+      fill(first, 2);
+      drive().hold = Completer();
+      final opening = cull().openFolder(first.path);
+      final released = drive().hold!;
+      drive().hold = null;
+      await open(3);
+      released.complete();
+      await opening;
+      expect(now().dir!.path, shoot.path);
+      expect(now().pairs, hasLength(3));
+    });
+
+    test('passes on what happened to earlier decisions', () async {
+      put(shoot, cullSessionFileName, '{"IMG_1":"keep","IMG_2":"sk');
+      await open(2);
+      expect(now().keptCount, 1);
+      expect(now().notice, contains('1 decision was recovered'));
+    });
+
+    test('gets no decision that was made on the photos before it', () async {
+      final next = tempFolder();
+      fill(next, 3);
+      await open(3);
+
+      // The person goes on while the next folder is read, and the last
+      // decision would lead to another photo in a moment.
+      drive().hold = Completer();
+      final opening = cull().openFolder(next.path);
+      await cull().keep();
+      drive().hold!.complete();
+      await opening;
+      expect(savedIn(shoot), {'IMG_1': 'keep'});
+      expect(savedIn(next), isEmpty);
+      expect(now().flags, isEmpty);
+      await longEnough();
+      expect(shown(), 'IMG_1');
+
+      expect(now().canUndo, isFalse);
+      await cull().undo();
+      expect(savedIn(shoot), {'IMG_1': 'keep'});
     });
   });
 
-  group('rapid keep() bursts (P0-1 auto-advance race)', () {
-    test('three keep() calls within 120ms fire only one auto-advance',
+  group('Moving about', () {
+    test('ends at the first and the last photo', () async {
+      // Nor does it go anywhere without a folder.
+      cull()
+        ..goto(5)
+        ..nav(1)
+        ..first()
+        ..last();
+      expect(now().index, 0);
+
+      await open(3);
+      cull().goto(99);
+      expect(shown(), 'IMG_3');
+      cull().nav(1);
+      expect(shown(), 'IMG_3');
+      cull().goto(-1);
+      expect(shown(), 'IMG_1');
+      cull().nav(-1);
+      expect(shown(), 'IMG_1');
+    });
+
+    test('skips what the filter leaves out', () async {
+      await open(
+        6,
+        decisions: {'IMG_2': 'keep', 'IMG_4': 'keep', 'IMG_5': 'keep'},
+      );
+      cull().setFilter(CullFilter.keep);
+      expect([for (final i in now().visible) i], [1, 3, 4]);
+      // From the first photo to the nearest one that passes.
+      expect(shown(), 'IMG_2');
+      cull().nav(1);
+      expect(shown(), 'IMG_4');
+      cull().nav(-5);
+      expect(shown(), 'IMG_2');
+      cull().last();
+      expect(shown(), 'IMG_5');
+      cull().first();
+      expect(shown(), 'IMG_2');
+
+      // There is none after this one, so it is the nearest before it.
+      cull()
+        ..setFilter(CullFilter.all)
+        ..last()
+        ..setFilter(CullFilter.keep);
+      expect(shown(), 'IMG_5');
+
+      // Nothing passes: the photo stays.
+      cull().setFilter(CullFilter.skip);
+      expect(now().visible, isEmpty);
+      expect(shown(), 'IMG_5');
+      cull()
+        ..nav(1)
+        ..first()
+        ..last();
+      expect(shown(), 'IMG_5');
+    });
+
+    test('is not cut short by the step that follows a decision', () async {
+      await open(5);
+      final saved = cull().keep();
+      cull().goto(3);
+      await saved;
+      await longEnough();
+      expect(shown(), 'IMG_4');
+    });
+  });
+
+  group('A decision', () {
+    test('is saved at once, and so is taking it back', () async {
+      await open(3);
+      await cull().keep();
+      expect(savedIn(shoot), {'IMG_1': 'keep'});
+      await cull().setFlagAt(2, CullFlag.skip);
+      expect(savedIn(shoot), {'IMG_1': 'keep', 'IMG_3': 'skip'});
+      cull().goto(0);
+      await cull().unflag();
+      expect(savedIn(shoot), {'IMG_3': 'skip'});
+      expect(shown(), 'IMG_1');
+      // There is no such photo.
+      await cull().setFlagAt(3, CullFlag.keep);
+      expect(savedIn(shoot), {'IMG_3': 'skip'});
+    });
+
+    test('for a photo that is elsewhere now is kept but not counted', () async {
+      await open(2, decisions: {'IMG_9': 'keep'});
+      expect(now().keptCount, 0);
+      expect(now().undecidedCount, 2);
+      await cull().skip();
+      expect(savedIn(shoot), {'IMG_9': 'keep', 'IMG_1': 'skip'});
+    });
+
+    /// The photo that is shown a moment after keeping the current one.
+    Future<String?> afterKeeping() async {
+      await cull().keep();
+      await longEnough();
+      return shown();
+    }
+
+    test('leads to the next photo without one', () async {
+      await open(5, decisions: {'IMG_2': 'skip', 'IMG_3': 'keep'});
+      expect(await afterKeeping(), 'IMG_4');
+      expect(await afterKeeping(), 'IMG_5');
+      // Not back to an earlier one.
+      cull().goto(0);
+      await cull().unflag();
+      cull().goto(4);
+      expect(await afterKeeping(), 'IMG_5');
+
+      // Unless only those without a decision are on show.
+      cull().setFilter(CullFilter.undecided);
+      expect(shown(), 'IMG_1');
+      expect(await afterKeeping(), 'IMG_1');
+      expect(now().visible, isEmpty);
+    });
+
+    test('leads round to the photos that are left', () async {
+      await open(4);
+      cull()
+        ..setFilter(CullFilter.undecided)
+        ..goto(2);
+      expect(await afterKeeping(), 'IMG_4');
+      expect(await afterKeeping(), 'IMG_1');
+    });
+
+    test('leads to the next of the skipped photos when those are on show',
         () async {
-      // Open the folder with real async I/O first, then test timer behaviour.
-      final tmp = Directory.systemTemp.createTempSync('rapid_keep_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
-      for (final name in [
-        'IMG_001.ARW',
-        'IMG_002.ARW',
-        'IMG_003.ARW',
-        'IMG_004.ARW',
-      ]) {
-        File(p.join(tmp.path, name)).writeAsBytesSync([0, 1, 2, 3]);
-      }
+      await open(
+        5,
+        decisions: {'IMG_1': 'skip', 'IMG_2': 'keep', 'IMG_4': 'skip'},
+      );
+      cull()
+        ..setFilter(CullFilter.skip)
+        ..first();
+      expect(await afterKeeping(), 'IMG_4');
+    });
 
-      final container = await makeContainer();
-      addTearDown(container.dispose);
-      final ctrl = container.read(cullControllerProvider.notifier);
-
-      // Complete the real async open before entering fakeAsync.
-      await ctrl.openFolder(tmp.path);
-      expect(container.read(cullControllerProvider).pairs.length, 4);
-      expect(container.read(cullControllerProvider).index, 0);
-
-      // Fire three keep() in quick succession (each cancels the prior
-      // timer). On a fast machine all three flag the same pair; on a slow
-      // CI runner an earlier timer may legitimately fire in between and
-      // advance first. Either way the race-free invariant below must hold.
-      ctrl.keep();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      ctrl.keep();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      ctrl.keep();
-
-      // Wait until the index stabilizes (unchanged for 300ms, max 3s) —
-      // fixed sleeps are flaky on loaded CI runners where the session-file
-      // write delays the timer scheduling.
-      var last = container.read(cullControllerProvider).index;
-      var stableMs = 0;
-      var waitedMs = 0;
-      while (stableMs < 300 && waitedMs < 3000) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        waitedMs += 50;
-        final now = container.read(cullControllerProvider).index;
-        if (now == last) {
-          stableMs += 50;
-        } else {
-          last = now;
-          stableMs = 0;
-        }
-      }
-
-      // The race this guards against is a DOUBLE advance (overlapping timers
-      // skipping past an undecided photo). Invariant: the index landed on
-      // the first undecided pair — every pair before it is kept, none were
-      // skipped over.
-      final state = container.read(cullControllerProvider);
-      expect(state.index, state.keptCount,
-          reason: 'index must sit on the first undecided pair');
-      expect(state.keptCount, greaterThanOrEqualTo(1));
-      expect(state.keptCount, lessThanOrEqualTo(3));
-      for (var i = 0; i < state.index; i++) {
-        expect(state.flags[state.pairs[i].stem], CullFlag.keep,
-            reason: 'no pair before the index may be left undecided');
-      }
-      expect(state.flags[state.pairs[state.index].stem] ?? CullFlag.undecided,
-          CullFlag.undecided);
+    test('that follows quickly on another does not skip a photo', () async {
+      await open(4);
+      unawaited(cull().keep());
+      await Future<void>.delayed(advanceDelay ~/ 4);
+      unawaited(cull().skip());
+      await Future<void>.delayed(advanceDelay ~/ 4);
+      await cull().keep();
+      await longEnough();
+      // However long those waits took, no photo was left behind.
+      expect(now().index, now().decidedCount);
     });
   });
 
-  group('openFolder concurrency (P0-5 generation guard)', () {
-    test('the second openFolder wins; final state is folder B', () async {
-      final dirA = await Directory.systemTemp.createTemp('open_A_');
-      final dirB = await Directory.systemTemp.createTemp('open_B_');
-      addTearDown(() async {
-        await dirA.delete(recursive: true);
-        await dirB.delete(recursive: true);
-      });
-
-      // Folder A: two stems. Folder B: three different stems + a flag file.
-      for (final n in ['A_001.ARW', 'A_002.ARW']) {
-        await File(p.join(dirA.path, n)).writeAsBytes([0, 1]);
-      }
-      for (final n in ['B_001.ARW', 'B_002.ARW', 'B_003.ARW']) {
-        await File(p.join(dirB.path, n)).writeAsBytes([2, 3]);
-      }
-      await File(p.join(dirB.path, 'cull_session.json'))
-          .writeAsString('{"B_001":"keep"}');
-
-      final container = await makeContainer();
-      addTearDown(container.dispose);
-      final ctrl = container.read(cullControllerProvider.notifier);
-
-      // Start A then immediately B, then await both.
-      final fa = ctrl.openFolder(dirA.path);
-      final fb = ctrl.openFolder(dirB.path);
-      await Future.wait([fa, fb]);
-
-      final state = container.read(cullControllerProvider);
-      // Final committed state must be folder B's pairs and flags.
-      expect(state.pairs.map((e) => e.stem).toList()..sort(),
-          ['B_001', 'B_002', 'B_003']);
-      expect(state.flags['B_001'], CullFlag.keep);
-      expect(state.dir!.path, dirB.path);
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // Undo tests (Wave 1 - spec §1.2)
-  // -------------------------------------------------------------------------
-
-  group('undo stack', () {
-    test('flag K, X, K on 3 fake pairs → undo() restores in reverse order',
+  group('Undo', () {
+    test('takes back one decision after the other, going to its photo',
         () async {
-      final tmp = Directory.systemTemp.createTempSync('undo_test_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
-      for (final name in ['P001.ARW', 'P002.ARW', 'P003.ARW']) {
-        File(p.join(tmp.path, name)).writeAsBytesSync([0, 1, 2, 3]);
-      }
+      await open(3);
+      await cull().keep();
+      await cull().skip();
+      await cull().setFlagAt(2, CullFlag.skip);
+      expect(savedIn(shoot), {'IMG_1': 'skip', 'IMG_3': 'skip'});
 
-      final container = await makeContainer();
-      addTearDown(container.dispose);
-      final ctrl = container.read(cullControllerProvider.notifier);
-
-      await ctrl.openFolder(tmp.path);
-      // Navigate: flag P001 = keep
-      ctrl.goto(0);
-      await ctrl.keep();
-      // Navigate: flag P002 = skip
-      ctrl.goto(1);
-      await ctrl.skip();
-      // Navigate: flag P003 = keep
-      ctrl.goto(2);
-      await ctrl.keep();
-
-      var state = container.read(cullControllerProvider);
-      expect(state.flags['P001'], CullFlag.keep);
-      expect(state.flags['P002'], CullFlag.skip);
-      expect(state.flags['P003'], CullFlag.keep);
-      expect(state.index, 2);
-
-      // Undo P003 keep → undecided, index returns to 2
-      await ctrl.undo();
-      state = container.read(cullControllerProvider);
-      expect(state.flags['P003'], isNull); // undecided = not in map
-      expect(state.index, 2);
-
-      // Undo P002 skip → undecided, index returns to 1
-      await ctrl.undo();
-      state = container.read(cullControllerProvider);
-      expect(state.flags['P002'], isNull);
-      expect(state.index, 1);
-
-      // Undo P001 keep → undecided, index returns to 0
-      await ctrl.undo();
-      state = container.read(cullControllerProvider);
-      expect(state.flags['P001'], isNull);
-      expect(state.index, 0);
-
-      // Undo on empty stack is no-op
-      await ctrl.undo();
-      state = container.read(cullControllerProvider);
-      expect(state.keptCount, 0);
-      expect(state.skipCount, 0);
+      await cull().undo();
+      expect(shown(), 'IMG_3');
+      expect(savedIn(shoot), {'IMG_1': 'skip'});
+      await cull().undo();
+      expect(shown(), 'IMG_1');
+      expect(savedIn(shoot), {'IMG_1': 'keep'});
+      expect(now().canUndo, isTrue);
+      await cull().undo();
+      expect(savedIn(shoot), isEmpty);
+      expect(now().canUndo, isFalse);
+      await cull().undo();
+      expect(now().flags, isEmpty);
     });
 
-    test('undo after openFolder clears the stack', () async {
-      final tmp1 = Directory.systemTemp.createTempSync('undo_clear1_');
-      final tmp2 = Directory.systemTemp.createTempSync('undo_clear2_');
-      addTearDown(() {
-        tmp1.deleteSync(recursive: true);
-        tmp2.deleteSync(recursive: true);
-      });
-      for (final name in ['A001.ARW', 'A002.ARW']) {
-        File(p.join(tmp1.path, name)).writeAsBytesSync([0]);
-        File(p.join(tmp2.path, name)).writeAsBytesSync([0]);
-      }
-
-      final container = await makeContainer();
-      addTearDown(container.dispose);
-      final ctrl = container.read(cullControllerProvider.notifier);
-
-      await ctrl.openFolder(tmp1.path);
-      ctrl.goto(0);
-      await ctrl.keep();
-      expect(container.read(cullControllerProvider).keptCount, 1);
-
-      // Re-open a DIFFERENT folder clears undo stack.
-      await ctrl.openFolder(tmp2.path);
-      await ctrl.undo(); // should be no-op (stack was cleared)
-      final state = container.read(cullControllerProvider);
-      // Folder 2 has no flags → kept count should be 0.
-      expect(state.keptCount, 0);
-    });
-
-    test('session file updated after undo', () async {
-      final tmp = Directory.systemTemp.createTempSync('undo_session_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
-      for (final name in ['Q001.ARW']) {
-        File(p.join(tmp.path, name)).writeAsBytesSync([0]);
-      }
-
-      final container = await makeContainer();
-      addTearDown(container.dispose);
-      final ctrl = container.read(cullControllerProvider.notifier);
-
-      await ctrl.openFolder(tmp.path);
-      ctrl.goto(0);
-      await ctrl.keep();
-
-      var sessionFile = File(p.join(tmp.path, 'cull_session.json'));
-      expect(await sessionFile.readAsString(), contains('"Q001":"keep"'));
-
-      await ctrl.undo();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      final content = await sessionFile.readAsString();
-      // After undo, Q001 is undecided so should not appear in the session.
-      expect(content, isNot(contains('"Q001"')));
+    test('stays where it went', () async {
+      await open(3);
+      await cull().keep();
+      await cull().undo();
+      await longEnough();
+      expect(shown(), 'IMG_1');
     });
   });
+
+  group('Decisions that can’t be saved', () {
+    test('stay on the screen, and are saved once that works again', () async {
+      await open(4);
+      final obstacle = refuseDecisions(shoot);
+      await cull().keep();
+      expect(now().saveFailed, isTrue);
+      await cull().setFlagAt(1, CullFlag.skip);
+      expect((now().keptCount, now().skipCount), (1, 1));
+      expect(await cull().finishSaving(), isFalse);
+      expect(now().saveFailed, isTrue);
+
+      obstacle.deleteSync();
+      expect(await cull().finishSaving(), isTrue);
+      expect(now().saveFailed, isFalse);
+      expect(savedIn(shoot), {'IMG_1': 'keep', 'IMG_2': 'skip'});
+      // Nothing is left to save.
+      expect(await cull().finishSaving(), isTrue);
+    });
+
+    test('do not end up on another card in the same place', () async {
+      await open(2);
+      // The card is out, and the next one is in.
+      final card = shoot.renameSync('${shoot.path}_card');
+      addTearDown(() => card.deleteSync(recursive: true));
+      await cull().keep();
+      expect(now().saveFailed, isTrue);
+      shoot.createSync();
+      put(shoot, 'IMG_7.ARW');
+      expect(await cull().finishSaving(), isFalse);
+      expect(namesIn(shoot), ['IMG_7.ARW']);
+
+      shoot.deleteSync(recursive: true);
+      card.renameSync(shoot.path);
+      expect(await cull().finishSaving(), isTrue);
+      expect(savedIn(shoot), {'IMG_1': 'keep'});
+      // For the cleaning up.
+      card.createSync();
+    });
+
+    test('are not lost in silence when another folder is opened meanwhile',
+        () async {
+      final next = tempFolder();
+      fill(next, 1);
+      final lost = 'Your latest decisions in “${p.basename(shoot.path)}” could '
+          'not be saved.';
+
+      // The answer of the card is here before the next folder is.
+      await open(2);
+      final obstacle = refuseDecisions(shoot);
+      drive().hold = Completer();
+      final opening = cull().openFolder(next.path);
+      await cull().keep();
+      expect(now().saveFailed, isTrue);
+      drive().hold!.complete();
+      await opening;
+      expect(now().dir!.path, next.path);
+      expect(now().saveFailed, isFalse);
+      expect(now().notice, lost);
+
+      // Or it takes longer: something large is written there first.
+      obstacle.deleteSync();
+      await cull().openFolder(shoot.path);
+      expect(now().notice, isNull);
+      refuseDecisions(shoot);
+      unawaited(
+        CullSession({for (var i = 0; i < 100000; i++) '$i': CullFlag.keep})
+            .save(shoot),
+      );
+      final saving = cull().keep();
+      await cull().openFolder(next.path);
+      await saving;
+      expect(now().dir!.path, next.path);
+      expect(now().saveFailed, isFalse);
+      expect(now().notice, lost);
+    });
+
+    test('are not told of again once they were given up', () async {
+      await open(2);
+      refuseDecisions(shoot);
+      await cull().keep();
+      expect(now().saveFailed, isTrue);
+      final next = tempFolder();
+      fill(next, 1);
+      await cull().openFolder(next.path);
+      expect(now().saveFailed, isFalse);
+      expect(now().notice, isNull);
+      expect(await cull().finishSaving(), isTrue);
+    });
+  });
+
+  group('Reading the folder again', () {
+    test('shows what came in and stays on the photo', () async {
+      await open(3);
+      cull().goto(1);
+      await cull().skip();
+      cull()
+        ..setFilter(CullFilter.skip)
+        ..goto(1);
+      put(shoot, 'IMG_0.ARW');
+      await cull().reload();
+      expect(now().pairs, hasLength(4));
+      expect(shown(), 'IMG_2');
+      expect(now().filter, CullFilter.skip);
+      expect(now().skipCount, 1);
+      await cull().undo();
+      expect(savedIn(shoot), isEmpty);
+    });
+
+    test('goes to the nearest photo when the one on the screen is gone',
+        () async {
+      await open(5);
+      cull().goto(2);
+      File(p.join(shoot.path, 'IMG_3.ARW')).deleteSync();
+      await cull().reload();
+      expect(shown(), 'IMG_4');
+      cull().goto(3);
+      File(p.join(shoot.path, 'IMG_5.ARW')).deleteSync();
+      await cull().reload();
+      expect(shown(), 'IMG_4');
+    });
+
+    test('tells when it is gone, and finds it when it is back', () async {
+      await open(3);
+      await cull().keep();
+      cull().goto(2);
+      final away = shoot.renameSync('${shoot.path}_away');
+      await cull().reload();
+      expect(now().error, startsWith('This folder can’t be opened.'));
+      expect(now().pairs, hasLength(3));
+      expect(now().keptCount, 1);
+
+      away.renameSync(shoot.path);
+      await cull().reload();
+      expect(now().error, isNull);
+      expect(shown(), 'IMG_3');
+      expect(now().keptCount, 1);
+      expect(now().canUndo, isTrue);
+    });
+
+    test('loses no decision, whenever it is made', () async {
+      const count = 60;
+      await open(count);
+      for (var i = 0; i < count; i++) {
+        final reading = cull().reload();
+        await Future<void>.delayed(Duration(microseconds: i * 100));
+        await cull().setFlagAt(i, CullFlag.keep);
+        await reading;
+        expect(now().keptCount, i + 1);
+      }
+      expect(await cull().finishSaving(), isTrue);
+      expect(savedIn(shoot), hasLength(count));
+    });
+  });
+
+  group('After a sort', () {
+    /// Sorts the open folder, where another `IMG_1` has its name already.
+    Future<List<FileMove>> sort() async {
+      put(shoot, 'RAW/IMG_1.ARW', 'another photo');
+      final result = await sortPhotos(
+        input: shoot,
+        output: shoot,
+        onConflict: ConflictPolicy.keepBoth,
+      );
+      return result.moves;
+    }
+
+    String pathOf(PhotoPair photo) =>
+        p.relative(photo.primary.path, from: shoot.path);
+
+    test('decisions, undo and the current photo go with their photos',
+        () async {
+      await open(3);
+      await cull().keep();
+      await cull().setFlagAt(1, CullFlag.skip);
+      cull().goto(2);
+      await cull().catchUp(shoot.path, moves: await sort());
+      expect(now().pairs.map(pathOf), containsAll([
+        p.join('RAW', 'IMG_1 (1).ARW'),
+        p.join('RAW', 'IMG_2.ARW'),
+        p.join('RAW', 'IMG_3.ARW'),
+      ]));
+      expect(shown(), 'IMG_3');
+      expect(savedIn(shoot), {'IMG_1 (1)': 'keep', 'IMG_2': 'skip'});
+      expect((now().keptCount, now().skipCount), (1, 1));
+
+      await cull().undo();
+      expect(shown(), 'IMG_2');
+      await cull().undo();
+      expect(shown(), 'IMG_1 (1)');
+      expect(savedIn(shoot), isEmpty);
+    });
+
+    test('so do decisions that are not saved yet', () async {
+      await open(3);
+      final obstacle = refuseDecisions(shoot);
+      await cull().keep();
+      final moves = await sort();
+      obstacle.deleteSync();
+      // One more, still under the old name of the photo.
+      await cull().setFlagAt(1, CullFlag.skip);
+      await cull().catchUp(shoot.path, moves: moves);
+      expect(now().saveFailed, isFalse);
+      expect(savedIn(shoot), {'IMG_1 (1)': 'keep', 'IMG_2': 'skip'});
+      expect((now().keptCount, now().skipCount), (1, 1));
+    });
+
+    test('the folder is known by any name, but others are left alone',
+        () async {
+      await open(3);
+      final before = now();
+      final other = tempFolder();
+      fill(other, 1);
+      await cull().catchUp(other.path);
+      // Nor do the photos beside it matter.
+      await cull().catchUp(p.dirname(shoot.path));
+      expect(now(), same(before));
+
+      final link = linkOrSkip(p.join(tempFolder().path, 'link'), shoot.path);
+      if (link == null) return;
+      final moves = await sort();
+      await cull().catchUp(link.path, moves: [
+        for (final move in moves)
+          FileMove(
+            from: p.join(link.path, p.relative(move.from, from: shoot.path)),
+            to: p.join(link.path, p.relative(move.to, from: shoot.path)),
+          ),
+      ]);
+      expect(now().dir!.path, shoot.path);
+      expect(shown(), 'IMG_1 (1)');
+    });
+
+    test('a subfolder that got photos shows them', () async {
+      final raw = Directory(p.join(shoot.path, 'RAW'))..createSync();
+      fill(shoot, 3);
+      await cull().openFolder(raw.path);
+      expect(now().pairs, isEmpty);
+      await cull().catchUp(shoot.path, moves: await sort());
+      expect(now().pairs, hasLength(4));
+    });
+
+    test('a folder that was being opened meanwhile is up to date', () async {
+      fill(shoot, 2);
+      drive().hold = Completer();
+      final opening = cull().openFolder(shoot.path);
+      final moves = await sort();
+      final catchingUp = cull().catchUp(shoot.path, moves: moves);
+      drive().hold!.complete();
+      await opening;
+      await catchingUp;
+      for (final photo in now().pairs) {
+        expect(photo.primary.existsSync(), isTrue);
+      }
+
+      // Another one that is being opened is not held up.
+      final other = tempFolder();
+      fill(other, 1);
+      final openingOther = cull().openFolder(other.path);
+      await cull().catchUp(shoot.path);
+      await openingOther;
+      expect(now().dir!.path, other.path);
+    });
+  });
+}
+
+/// A drive on which a folder can take as long to open as the test wants.
+class SlowDrive extends FolderAccessService {
+  SlowDrive(super.prefs);
+
+  Completer<void>? hold;
+
+  @override
+  Future<void> restore(String path) async => hold?.future;
 }
