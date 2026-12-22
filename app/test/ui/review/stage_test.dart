@@ -14,6 +14,7 @@ import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/ui/review/stage.dart';
 import 'package:photo_sorter/ui/review/stage_images.dart';
 import 'package:photo_sorter/ui/review/stage_zoom.dart';
+import 'package:photo_sorter/ui/widgets/key_cap.dart';
 
 import 'harness.dart';
 
@@ -461,6 +462,45 @@ void main() {
       await _ready(review, [2], full: true);
       expect(_zoom(tester).percent, 200);
     });
+
+    for (final (size, hasWords, hasKey) in const [
+      (Size(1100, 760), true, true),
+      (Size(740, 360), true, false),
+      (Size(667, 375), false, false),
+      (Size(568, 320), false, false),
+    ]) {
+      testWidgets(
+          'is noted as far as there is room for large text, in a window '
+          '${size.width.round()} wide', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final review = await ReviewTester.pump(
+          tester,
+          inApp: true,
+          folder: makeShoot(2),
+          size: size,
+          textScale: 2,
+          previews: (_) => preview,
+        );
+        await review.settle();
+        await review.press(LogicalKeyboardKey.space);
+        for (final (words, tip) in [
+          ('Hold zoom', 'Show the next photos at this zoom and position'),
+          ('Zoom held', 'Let the next photo open in full again'),
+        ]) {
+          // Whatever overflows fails the test by itself.
+          expect(find.text('100%'), findsOneWidget);
+          final button = find.byTooltip(tip);
+          Finder inside(Finder what) =>
+              find.descendant(of: button, matching: what);
+          expect(inside(find.text(words)), hasWords ? findsOne : findsNothing);
+          expect(inside(find.byType(KeyCap)), hasKey ? findsOne : findsNothing);
+          expect(find.semantics.byLabel(RegExp(words)), findsOne);
+          await tester.tap(button);
+          await review.settle();
+        }
+        semantics.dispose();
+      });
+    }
 
     testWidgets('is held across the contact sheet', (tester) async {
       await open(tester);

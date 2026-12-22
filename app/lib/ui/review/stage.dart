@@ -872,27 +872,33 @@ class _ZoomStatus extends StatelessWidget {
                       style: DataText.medium.copyWith(color: color),
                     ),
                   ),
-                MergeSemantics(
-                  child: Tooltip(
-                    message: hold
-                        ? 'Let the next photo open in full again'
-                        : 'Show the next photos at this zoom and position',
-                    child: TextButton.icon(
-                      onPressed: () => zoom.hold = !hold,
-                      style: TextButton.styleFrom(foregroundColor: color),
-                      icon: Icon(
-                        hold ? Icons.lock_outline : Icons.lock_open,
-                        size: 16,
-                      ),
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(hold ? 'Zoom held' : 'Hold zoom'),
-                          if (!compact) ...const [
-                            SizedBox(width: 8),
-                            KeyCap('L'),
+                Flexible(
+                  child: MergeSemantics(
+                    child: Tooltip(
+                      message: hold
+                          ? 'Let the next photo open in full again'
+                          : 'Show the next photos at this zoom and position',
+                      child: TextButton.icon(
+                        onPressed: () => zoom.hold = !hold,
+                        style: TextButton.styleFrom(foregroundColor: color),
+                        icon: Icon(
+                          hold ? Icons.lock_outline : Icons.lock_open,
+                          size: 16,
+                        ),
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: _TextIfItFits(
+                                hold ? 'Zoom held' : 'Hold zoom',
+                              ),
+                            ),
+                            if (!compact) ...const [
+                              SizedBox(width: 8),
+                              KeyCap('L'),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -902,6 +908,32 @@ class _ZoomStatus extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Text that is left out where there is no room for all of it. A screen reader
+/// says it all the same.
+class _TextIfItFits extends StatelessWidget {
+  const _TextIfItFits(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    var style = DefaultTextStyle.of(context).style;
+    if (MediaQuery.boldTextOf(context)) {
+      style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+    }
+    final width = TextPainter.computeWidth(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => width <= constraints.maxWidth
+          ? Text(text)
+          : Semantics(label: text),
     );
   }
 }
