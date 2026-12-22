@@ -84,13 +84,23 @@ Future<SortResult> sortPhotos({
       destination: root,
       folders: [raws, jpgs],
     );
-    var current = 0;
+    var current = 0, rawsDone = 0, jpgsDone = 0;
+    TransferFile? last;
     await transfer.run(
       beforeEach: (file) {
         if (file.isEdits) return;
-        current++;
+        if (last?.isThere ?? false) {
+          last!.folder == raws ? rawsDone++ : jpgsDone++;
+        }
+        last = file;
         onProgress?.call(
-          SortProgress(current: current, total: total, fileName: file.name),
+          SortProgress(
+            current: ++current,
+            total: total,
+            fileName: file.name,
+            rawsDone: rawsDone,
+            jpgsDone: jpgsDone,
+          ),
         );
       },
       shouldCancel: shouldCancel,

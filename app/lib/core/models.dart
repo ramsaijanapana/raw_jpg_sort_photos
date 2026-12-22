@@ -47,10 +47,17 @@ class SortProgress {
   final int total;
   final String fileName;
 
+  /// How many RAW files and JPGs have arrived so far: in `RAW/` and `JPG/`, or
+  /// back where they came from. Not counted in an export.
+  final int rawsDone;
+  final int jpgsDone;
+
   const SortProgress({
     required this.current,
     required this.total,
     required this.fileName,
+    this.rawsDone = 0,
+    this.jpgsDone = 0,
   });
 
   @override

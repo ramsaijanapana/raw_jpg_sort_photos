@@ -47,6 +47,27 @@ void main() {
     expect(seen.map((s) => '${s.current}/${s.total}'), ['1/3', '2/3', '3/3']);
   });
 
+  test('says how many are back by then', () async {
+    for (final name in ['IMG_1.ARW', 'IMG_1.JPG', 'IMG_1.xmp', 'IMG_2.JPG']) {
+      put(shoot, name);
+    }
+    final result = await sortInPlace();
+
+    final seen = <SortProgress>[];
+    await undoSort(result, onProgress: seen.add);
+
+    // A photo is back when all of its files are.
+    expect(
+      [for (final s in seen) (s.fileName, s.rawsDone, s.jpgsDone)],
+      [
+        ('IMG_2.JPG', 0, 0),
+        ('IMG_1.ARW', 0, 1),
+        ('IMG_1.JPG', 0, 1),
+        ('IMG_1.xmp', 0, 1),
+      ],
+    );
+  });
+
   test('a numbered photo gets its own name back', () async {
     put(shoot, 'IMG_1.ARW', 'today');
     put(shoot, 'IMG_1.JPG', 'today jpg');

@@ -181,6 +181,23 @@ void main() {
       expect(events.length, 1);
       expect(events[0].fileName, 'myfile.arw');
     });
+
+    test('progress says what has arrived by then', () async {
+      for (final name in ['a.arw', 'a.jpg', 'b.arw', 'b.jpg', 'c.jpg']) {
+        await createFile(p.join(tmp.path, name));
+      }
+      final taken = File(p.join(tmp.path, 'RAW', 'b.arw'));
+      await taken.create(recursive: true);
+      await taken.writeAsString('another photo');
+
+      final events = <SortProgress>[];
+      await sortPhotos(input: tmp, output: tmp, onProgress: events.add);
+
+      expect(
+        [for (final event in events) (event.rawsDone, event.jpgsDone)],
+        [(0, 0), (1, 0), (1, 1), (1, 1), (1, 1)],
+      );
+    });
   });
 
   group('sortPhotos — zero photos', () {

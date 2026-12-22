@@ -26,10 +26,11 @@ Future<UndoResult> undoSort(
     final decisions = await DecisionKeeper.of(folder);
 
     final undo = _Undo(folder);
-    var current = 0;
+    var current = 0, rawsDone = 0, jpgsDone = 0;
     // Two photos can have had the same place, one after the other. The one that
     // left it last gets it back.
     for (final photo in _byStem(result.moves).values.toList().reversed) {
+      final doneBefore = undo.done.length;
       await undo.putBack(
         photo,
         beforeEach: (move) => onProgress?.call(
@@ -37,9 +38,15 @@ Future<UndoResult> undoSort(
             current: ++current,
             total: result.moves.length,
             fileName: p.basename(move.from),
+            rawsDone: rawsDone,
+            jpgsDone: jpgsDone,
           ),
         ),
       );
+      for (final move in undo.done.skip(doneBefore)) {
+        if (isRaw(move.from)) rawsDone++;
+        if (isJpg(move.from)) jpgsDone++;
+      }
     }
     await undo.bringNewEdits();
 

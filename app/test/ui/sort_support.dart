@@ -315,7 +315,13 @@ final situations = <String, SortUiState>{
     phase: SortPhase.sorting,
     inputPath: shoot,
     plan: plan86,
-    progress: SortProgress(current: 23, total: 86, fileName: 'DSC04218.ARW'),
+    progress: SortProgress(
+      current: 23,
+      total: 86,
+      fileName: 'DSC04218.ARW',
+      rawsDone: 11,
+      jpgsDone: 11,
+    ),
   ),
   'moved': SortUiState(
     phase: SortPhase.done,
@@ -397,6 +403,8 @@ final situations = <String, SortUiState>{
       current: 9,
       total: 63,
       fileName: 'DSC04238.ARW',
+      rawsDone: 4,
+      jpgsDone: 4,
     ),
   ),
   'a bad drop after sorting': SortUiState(
@@ -411,8 +419,13 @@ final situations = <String, SortUiState>{
     inputPath: shoot,
     plan: plan86,
     result: allMoved,
-    progress:
-        const SortProgress(current: 31, total: 88, fileName: 'DSC04222.JPG'),
+    progress: const SortProgress(
+      current: 31,
+      total: 88,
+      fileName: 'DSC04222.JPG',
+      rawsDone: 15,
+      jpgsDone: 14,
+    ),
   ),
   'taken back': const SortUiState(
     phase: SortPhase.undone,

@@ -12,6 +12,7 @@ import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
 import 'package:photo_sorter/ui/sort/folder_drawing.dart';
+import 'package:photo_sorter/ui/sort/sort_outcome.dart';
 
 import 'sort_support.dart';
 
@@ -320,10 +321,54 @@ void main() {
       expect(fakeSortOf(container).asked, ['cancel']);
     });
 
-    testWidgets('follows the progress without rebuilding the drawing',
-        (tester) async {
+    testWidgets('fills the drawing as the photos arrive', (tester) async {
+      void expectIn(String raw, String jpg) {
+        expect(find.bySemanticsLabel('RAW, $raw files'), findsOneWidget);
+        expect(find.bySemanticsLabel('JPG, $jpg files'), findsOneWidget);
+      }
+
+      final container =
+          await pumpApp(tester, sort: situations['getting ready']);
+      final sort = fakeSortOf(container);
+      expectIn('44', '42');
+      sort.show(situations['sorting']!);
+      await tester.pump();
+      expect(find.text('23 of 86'), findsOneWidget);
+      expectIn('11 of 44', '11 of 42');
+
+      // What an earlier run did counts as well.
+      sort.show(situations['carrying on']!);
+      await tester.pump();
+      expectIn('16 of 44', '15 of 42');
+
+      // A copy comes across the photos of the earlier run once more.
+      sort.show(
+        SortUiState(
+          phase: SortPhase.sorting,
+          inputPath: shoot,
+          outputPath: backup,
+          plan: plan86,
+          result: situations['disk full']!.result,
+          progress: const SortProgress(
+            current: 45,
+            total: 86,
+            fileName: 'DSC04229.ARW',
+            rawsDone: 22,
+            jpgsDone: 14,
+          ),
+        ),
+      );
+      await tester.pump();
+      expectIn('22 of 44', '20 of 42');
+
+      sort.show(situations['taking it back']!);
+      await tester.pump();
+      expectIn('29 of 44', '28 of 42');
+    });
+
+    testWidgets('leaves the rest of the screen alone', (tester) async {
       final container = await pumpApp(tester, sort: situations['sorting']);
-      final before = tester.widget(find.byType(FolderDrawing));
+      final before = tester.widget(find.byType(OutcomeWords));
       fakeSortOf(container).show(
         situations['sorting']!.copyWith(
           progress: const SortProgress(
@@ -335,7 +380,7 @@ void main() {
       );
       await tester.pump();
       expect(find.text('24 of 86'), findsOneWidget);
-      expect(tester.widget(find.byType(FolderDrawing)), same(before));
+      expect(tester.widget(find.byType(OutcomeWords)), same(before));
     });
   });
 
@@ -475,7 +520,7 @@ void main() {
       await tester.pump();
       expect(find.text('Moving photos'), findsOneWidget);
       expect(find.text('9 of 63'), findsOneWidget);
-      expect(find.bySemanticsLabel('RAW, 12 of 44 files'), findsOneWidget);
+      expect(find.bySemanticsLabel('RAW, 16 of 44 files'), findsOneWidget);
     });
 
     testWidgets('on a phone, undo sits beside the main button', (tester) async {

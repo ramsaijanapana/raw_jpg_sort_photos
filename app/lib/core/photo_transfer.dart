@@ -169,6 +169,11 @@ class TransferFile {
   /// stays with its photo.
   TransferOutcome? outcome;
 
+  /// Whether the photo is in its folder, now or all along.
+  bool get isThere =>
+      outcome == TransferOutcome.arrived ||
+      outcome == TransferOutcome.alreadyThere;
+
   /// Where the file arrived.
   String? target;
 

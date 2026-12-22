@@ -81,17 +81,26 @@ class OutcomeWords extends ConsumerWidget {
   }
 }
 
-/// The folder as it will be, or as it has become.
-class OutcomeDrawing extends StatelessWidget {
+/// The folder as it will be, as it fills or empties, or as it has become.
+class OutcomeDrawing extends ConsumerWidget {
   const OutcomeDrawing(this.status, {super.key, required this.sheetHeight});
 
   final SortStatus status;
   final double sheetHeight;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final plan = status.plan;
-    if (status.result case final result?) return _report(result);
+    // Null as well before the first file has had its turn.
+    final done = ref.watch(
+      sortControllerProvider.select(
+        (sort) => switch (sort.progress) {
+          final now? => (raws: now.rawsDone, jpgs: now.jpgsDone),
+          null => null,
+        },
+      ),
+    );
+    if (status.result case final result?) return _report(result, done);
     // Nobody knows what is in it.
     if (status.isUnusable) return const SizedBox.shrink();
     if (plan == null) {
@@ -106,8 +115,8 @@ class OutcomeDrawing extends StatelessWidget {
       name: nameOf(status.output),
       size: formatBytes(plan.totalBytes),
       subfolders: {
-        'RAW': _planned(plan.rawCount),
-        'JPG': _planned(plan.jpgCount),
+        'RAW': _planned(plan.rawCount, done?.raws),
+        'JPG': _planned(plan.jpgCount, done?.jpgs),
       },
       staying: status.moves ? status.staying : null,
       sheetHeight: sheetHeight,
@@ -116,14 +125,17 @@ class OutcomeDrawing extends StatelessWidget {
 
   /// Which of the two subfolders the taken names are in only shows while
   /// sorting.
-  FolderFill _planned(int count) => FolderFill.planned(
-        count,
-        arriving: status.onlyCompares
-            ? Arriving.none
-            : status.mayBeFewer
-                ? Arriving.some
-                : Arriving.all,
-      );
+  FolderFill _planned(int count, int? done) => done != null
+      // More can have come in since the plan was made.
+      ? FolderFill.sorted(math.max(count, done), there: done)
+      : FolderFill.planned(
+          count,
+          arriving: status.onlyCompares
+              ? Arriving.none
+              : status.mayBeFewer
+                  ? Arriving.some
+                  : Arriving.all,
+        );
 
   Widget _nothing(SortPlan plan) {
     final sorted = status.moves ? plan.alreadySorted : 0;
@@ -141,7 +153,9 @@ class OutcomeDrawing extends StatelessWidget {
     );
   }
 
-  Widget _report(SortResult result) {
+  /// What the [result] has made of the folder, and what is [done] since while
+  /// a sort carries on with the rest or is taken back.
+  Widget _report(SortResult result, ({int raws, int jpgs})? done) {
     // Photos can have come or gone since the plan was made.
     final plan = status.plan?.photoCount == result.total ? status.plan : null;
     // Only edits were left to move.
@@ -151,19 +165,42 @@ class OutcomeDrawing extends StatelessWidget {
         result.conflicts.where(isKind).length +
         result.failures.where((failure) => isKind(failure.path)).length;
 
-    FolderFill fill(int arrived, int held, int? planned) {
+    FolderFill fill(int arrived, int held, int? planned, int? done) {
       final total = math.max(planned ?? 0, arrived + held);
       // Once every photo has had its turn, those that neither arrived nor were
       // held up have been there all along.
-      final there = result.isComplete ? total - held : arrived;
-      return FolderFill.sorted(total, there: there, held: held);
+      var there = result.isComplete ? total - held : arrived;
+      if (done != null) {
+        there = status.state.phase == SortPhase.undoing
+            ? there - done
+            // A copy begins with the first photo again, and finds it there.
+            : status.moves
+                ? there + done
+                : math.max(there, done);
+        there = there.clamp(0, total);
+      }
+      return FolderFill.sorted(
+        total,
+        there: there,
+        held: math.min(held, total - there),
+      );
     }
 
     return FolderDrawing(
       name: nameOf(status.output),
       subfolders: {
-        'RAW': fill(result.rawCount, held(isRaw), plan?.rawCount),
-        'JPG': fill(result.jpgCount, held(isJpg), plan?.jpgCount),
+        'RAW': fill(
+          result.rawCount,
+          held(isRaw),
+          plan?.rawCount,
+          done?.raws,
+        ),
+        'JPG': fill(
+          result.jpgCount,
+          held(isJpg),
+          plan?.jpgCount,
+          done?.jpgs,
+        ),
       },
       staying: plan != null && result.moved ? status.staying : null,
       sheetHeight: sheetHeight,
