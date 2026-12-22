@@ -252,8 +252,8 @@ class _MarkerPainter extends CustomPainter {
     if (total == 0) return;
     final slot = size.width / total;
     final width = math.max(slot, 6.0);
-    final left =
-        ((index + 0.5) * slot - width / 2).clamp(0.0, size.width - width);
+    final last = math.max(0.0, size.width - width);
+    final left = ((index + 0.5) * slot - width / 2).clamp(0.0, last);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(left, 0, width, size.height).deflate(1),

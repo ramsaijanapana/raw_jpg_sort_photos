@@ -18,6 +18,8 @@ import 'package:photo_sorter/services/file_pick_service.dart';
 import 'package:photo_sorter/services/folder_access_service.dart';
 import 'package:photo_sorter/services/prefs_service.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
+import 'package:photo_sorter/state/shell_controller.dart';
+import 'package:photo_sorter/ui/app_shell.dart';
 import 'package:photo_sorter/ui/review/review_screen.dart';
 import 'package:photo_sorter/ui/theme.dart';
 
@@ -137,12 +139,16 @@ Future<PreviewData> makePreview(int width, int height) async {
 /// The Review screen in a window of a given size, and what a test needs to
 /// know about it.
 class ReviewTester {
-  ReviewTester._(this.tester, this.container);
+  ReviewTester._(this.tester, this.container, this._inApp);
 
+  /// Shows the screen alone, or with the navigation of the app around it when
+  /// [inApp] is set.
+  ///
   /// Previews stay forever unread unless [previews] answers for a path,
   /// because files can't be read in the fake time of a widget test.
   static Future<ReviewTester> pump(
     WidgetTester tester, {
+    bool inApp = false,
     Directory? folder,
     Size size = const Size(1100, 760),
     double textScale = 1,
@@ -180,7 +186,8 @@ class ReviewTester {
       ],
     );
     addTearDown(container.dispose);
-    final review = ReviewTester._(tester, container);
+    container.read(shellTabProvider.notifier).show(ShellTab.review);
+    final review = ReviewTester._(tester, container, inApp);
     await review.show();
     if (folder != null) await review.open(folder);
     return review;
@@ -188,13 +195,16 @@ class ReviewTester {
 
   final WidgetTester tester;
   final ProviderContainer container;
+  final bool _inApp;
 
   Future<void> show({bool active = true}) => tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
           child: MaterialApp(
             theme: buildAppTheme(),
-            home: Scaffold(body: ReviewScreen(active: active)),
+            home: _inApp
+                ? const AppShell()
+                : Scaffold(body: ReviewScreen(active: active)),
           ),
         ),
       );

@@ -9,10 +9,17 @@ import 'package:path/path.dart' as p;
 
 import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
+import 'package:photo_sorter/ui/review/contact_sheet.dart';
+import 'package:photo_sorter/ui/review/review_screen.dart';
+import 'package:photo_sorter/ui/review/stage.dart';
 
 import 'harness.dart';
 
 const _phones = [Size(360, 640), Size(390, 844)];
+const _phonesSideways = [Size(667, 375), Size(844, 390)];
+
+/// What is left of an upright phone for one of two apps that share its screen.
+const _halfAPhone = Size(360, 420);
 const _windows = [Size(720, 600), Size(1100, 760), Size(1600, 1000)];
 
 /// A shoot with everything that takes up room: long names, photos of one name
@@ -67,14 +74,20 @@ Iterable<SemanticsNode> _nodes([bool Function(SemanticsData data)? test]) =>
 void main() {
   setUpAll(loadAppFonts);
 
-  for (final size in [..._phones, ..._windows]) {
-    for (final textScale in [1.0, 1.3]) {
+  for (final size in [
+    ..._phones,
+    ..._phonesSideways,
+    _halfAPhone,
+    ..._windows,
+  ]) {
+    for (final textScale in [1.0, 1.3, 2.0]) {
       final name = '${size.width.toInt()} x ${size.height.toInt()}'
-          '${textScale == 1 ? '' : ' with large text'}';
+          '${textScale == 1 ? '' : ', text at $textScale'}';
 
       testWidgets('$name: photos fit in every state', (tester) async {
         final review = await ReviewTester.pump(
           tester,
+          inApp: true,
           folder: _awkwardShoot(),
           size: size,
           textScale: textScale,
@@ -127,6 +140,7 @@ void main() {
         ];
         final review = await ReviewTester.pump(
           tester,
+          inApp: true,
           size: size,
           textScale: textScale,
           prefs: {
@@ -145,6 +159,161 @@ void main() {
       });
     }
   }
+
+  for (final size in _phonesSideways) {
+    testWidgets(
+        'a phone held sideways, ${size.width.toInt()} wide: '
+        'most of the height goes to the photo', (tester) async {
+      await ReviewTester.pump(
+        tester,
+        inApp: true,
+        folder: makeShoot(3),
+        size: size,
+      );
+      expect(
+        tester.getSize(find.byType(Stage)).height,
+        greaterThan(size.height / 2),
+      );
+    });
+  }
+
+  testWidgets('half a phone: most of the height goes to the photo',
+      (tester) async {
+    await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(3),
+      size: _halfAPhone,
+    );
+    expect(
+      tester.getSize(find.byType(Stage)).height,
+      greaterThan(tester.getSize(find.byType(ReviewScreen)).height / 2),
+    );
+  });
+
+  testWidgets('phone held sideways: Skip and Keep are where the thumbs are',
+      (tester) async {
+    final semantics = tester.ensureSemantics();
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(9),
+      size: _phonesSideways.first,
+    );
+    for (final (layout, photos) in [
+      (ReviewLayout.single, Stage),
+      (ReviewLayout.sheet, ContactSheet),
+    ]) {
+      review.controller.setLayout(layout);
+      await review.settle();
+      final skip = tester.getRect(find.widgetWithText(FilledButton, 'Skip'));
+      final keep = tester.getRect(find.widgetWithText(FilledButton, 'Keep'));
+      final between = tester.getRect(find.byType(photos));
+      expect(skip.right, lessThan(between.left));
+      expect(keep.left, greaterThan(between.right));
+      expect(skip.shortestSide, greaterThan(80));
+      expect(keep.shortestSide, greaterThan(80));
+      await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+      await _expectUsableUnseen(tester);
+    }
+    semantics.dispose();
+  });
+
+  testWidgets('phone held sideways: everything can be reached', (tester) async {
+    final earlier = makeShoot(1);
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(9),
+      size: _phonesSideways.first,
+      prefs: {
+        'recentCullDirs': [earlier.path],
+      },
+    );
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await review.settle();
+    }
+
+    await tap(find.byTooltip('Show the RAW'));
+    expect(review.state.source, PhotoSource.raw);
+    await tap(find.text('Skip'));
+    await tap(find.byTooltip('Undo the last decision'));
+    expect(review.decisionOn(1), CullFlag.undecided);
+    await tap(find.text('Keep'));
+    expect(review.decisionOn(1), CullFlag.keep);
+
+    await tap(find.byTooltip('Choose which photos to show'));
+    await tap(find.text('Kept'));
+    expect(review.state.filter, CullFilter.keep);
+    await tap(find.byTooltip('Contact sheet'));
+    expect(review.state.layout, ReviewLayout.sheet);
+
+    await tap(find.textContaining('Export'));
+    expect(find.byType(Dialog), findsOneWidget);
+    await review.press(LogicalKeyboardKey.escape);
+
+    await tap(find.byTooltip(review.state.dir!.path));
+    await tap(find.text(p.basename(earlier.path)));
+    await review.opened(earlier);
+  });
+
+  testWidgets('turning the phone keeps the place in the sheet and what was '
+      'closed', (tester) async {
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(90, decisions: {
+        for (var i = 1; i <= 90; i++) i: 'keep',
+      }),
+      size: _phones.last,
+    );
+    review.controller.setLayout(ReviewLayout.sheet);
+    await tester.tap(find.byTooltip('Dismiss'));
+    await review.settle();
+    await tester.drag(find.byType(ContactSheet), const Offset(0, -600));
+    await review.settle();
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byType(ContactSheet),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    expect(position().pixels, greaterThan(100));
+    final sheet = tester.state(find.byType(ContactSheet));
+
+    tester.view.physicalSize = _phonesSideways.last;
+    await review.settle();
+    expect(tester.state(find.byType(ContactSheet)), same(sheet));
+    expect(position().pixels, greaterThan(100));
+    expect(find.textContaining('photos are decided'), findsNothing);
+  });
+
+  testWidgets('phone: messages leave room for the photo and can all be read',
+      (tester) async {
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(3),
+      size: _phones.first,
+      textScale: 1.3,
+    );
+    review.controller.change((s) => s.copyWith(
+          saveFailed: true,
+          notice: 'Some decisions could not be read. The damaged file was kept '
+              'as cull_session.damaged.json.',
+        ));
+    await review.settle();
+    expect(tester.getSize(find.byType(Stage)).height, greaterThan(80));
+
+    await tester.ensureVisible(find.byTooltip('Dismiss'));
+    await review.settle();
+    await tester.tap(find.byTooltip('Dismiss'));
+    await review.settle();
+    expect(review.state.notice, isNull);
+  });
 
   testWidgets('phone: keeping, skipping and moving on are easy to hit',
       (tester) async {

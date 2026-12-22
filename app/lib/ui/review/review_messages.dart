@@ -12,7 +12,8 @@ void lookThroughKept(CullController controller) => controller
   ..setFilter(CullFilter.keep)
   ..first();
 
-/// What the person has to know right now, above the photos.
+/// What the person has to know right now, above the photos. Scrolls when it is
+/// more than there is room for.
 class ReviewMessages extends ConsumerStatefulWidget {
   const ReviewMessages({
     super.key,
@@ -32,6 +33,8 @@ class ReviewMessages extends ConsumerStatefulWidget {
 }
 
 class _ReviewMessagesState extends ConsumerState<ReviewMessages> {
+  final _scroll = ScrollController();
+
   /// Whether the news that everything is decided was closed.
   bool _doneDismissed = false;
 
@@ -46,6 +49,12 @@ class _ReviewMessagesState extends ConsumerState<ReviewMessages> {
         if (_doneDismissed) setState(() => _doneDismissed = false);
       },
     );
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 
   @override
@@ -108,9 +117,15 @@ class _ReviewMessagesState extends ConsumerState<ReviewMessages> {
         ),
     ];
     if (messages.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.all(8),
-      child: Column(spacing: 8, children: messages),
+    return Scrollbar(
+      controller: _scroll,
+      // A message further down would otherwise go unnoticed.
+      thumbVisibility: true,
+      child: SingleChildScrollView(
+        controller: _scroll,
+        padding: const EdgeInsets.all(8),
+        child: Column(spacing: 8, children: messages),
+      ),
     );
   }
 }

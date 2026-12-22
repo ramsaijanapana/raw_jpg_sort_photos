@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/models.dart';
 import '../../services/file_pick_service.dart';
 import '../../services/folder_access_service.dart';
 import '../../state/cull_controller.dart';
@@ -18,11 +19,21 @@ import 'review_messages.dart';
 import 'review_shortcuts.dart';
 import 'review_state.dart';
 import 'shoot_map.dart';
+import 'side_controls.dart';
 import 'stage.dart';
 import 'stage_images.dart';
 import 'stage_zoom.dart';
 import 'start_view.dart';
 import 'top_bar.dart';
+
+/// Below this height the bars above and below the photos would leave them too
+/// little of it. A phone held sideways has no more, nor has half the screen of
+/// an upright one.
+const _lowHeight = 540.0;
+
+/// What the bars for a mouse need at the usual text size. In narrower windows
+/// they would have no room left for the names of the folder and the photo.
+const _barWidth = 480.0;
 
 /// Where a shoot is gone through photo by photo, to keep or skip each one.
 class ReviewScreen extends ConsumerStatefulWidget {
@@ -37,6 +48,9 @@ class ReviewScreen extends ConsumerStatefulWidget {
 }
 
 class _ReviewScreenState extends ConsumerState<ReviewScreen> {
+  /// Keeps closed messages closed when a phone is turned.
+  final _messages = GlobalKey();
+
   /// Why the folder that was just picked or dropped can't be used.
   String? _warning;
 
@@ -128,7 +142,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final photos = ref.watch(cullControllerProvider.select((s) => s.pairs));
-    final compact = MediaQuery.sizeOf(context).width < compactWidth;
     return FolderDropTarget(
       message: 'Drop a folder to review its photos',
       onFolder: _drop,
@@ -136,46 +149,81 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       child: Material(
         color: AppColors.base,
         child: SafeArea(
-          child: Column(
-            children: [
-              if (photos.isNotEmpty) ...[
-                ReviewTopBar(
-                  compact: compact,
-                  folderActions: _folderActions,
-                  onExport: _export,
-                  onShortcuts: _showShortcuts,
-                ),
-                const _BarEdge(),
-              ],
-              ReviewMessages(
-                compact: compact,
-                warning: _warning,
-                onDismissWarning: () => setState(() => _warning = null),
-              ),
-              Expanded(
-                child: photos.isEmpty
-                    ? StartView(_folderActions)
-                    : _Photos(
-                        // Nothing about the photos of one folder holds for
-                        // those of another.
-                        key: ObjectKey(photos),
-                        active: widget.active,
-                        compact: compact,
-                        onExport: _export,
-                        onShortcuts: _showShortcuts,
-                      ),
-              ),
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) =>
+                _screen(context, photos, constraints.biggest),
           ),
         ),
       ),
     );
   }
+
+  Widget _screen(BuildContext context, List<PhotoPair> photos, Size size) {
+    final low = size.height < _lowHeight;
+    // Only where that leaves more room for the photos than bars would.
+    final beside =
+        low && size.width - SideControls.widthOf(context) > size.height / 2;
+    final width = MediaQuery.sizeOf(context).width;
+    final compact =
+        low || width < compactWidth || width < _barWidth * textScaleOf(context);
+    final messages = ReviewMessages(
+      key: _messages,
+      compact: compact,
+      warning: _warning,
+      onDismissWarning: () => setState(() => _warning = null),
+    );
+    if (photos.isEmpty) {
+      return Column(
+        children: [
+          _capped(messages, size.height),
+          Expanded(child: StartView(_folderActions)),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        if (!beside)
+          ReviewTopBar(
+            compact: compact,
+            low: low,
+            folderActions: _folderActions,
+            onExport: _export,
+            onShortcuts: _showShortcuts,
+          ),
+        _TopEdge(line: !beside),
+        Expanded(
+          child: _Photos(
+            // Nothing about the photos of one folder holds for those of
+            // another.
+            key: ObjectKey(photos),
+            active: widget.active,
+            compact: compact,
+            low: low,
+            beside: beside,
+            messages: messages,
+            folderActions: _folderActions,
+            onExport: _export,
+            onShortcuts: _showShortcuts,
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-/// The line under the top bar. Moves while another folder is being read.
-class _BarEdge extends ConsumerWidget {
-  const _BarEdge();
+/// Several messages, in large text on a phone, would otherwise take all of the
+/// [height] there is for them and the photo.
+Widget _capped(Widget messages, double height) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height / 3),
+      child: messages,
+    );
+
+/// The upper edge of the photos. Moves while another folder is being read.
+class _TopEdge extends ConsumerWidget {
+  const _TopEdge({required this.line});
+
+  /// Whether to draw a line, to set the photos off from what is above them.
+  final bool line;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -184,7 +232,9 @@ class _BarEdge extends ConsumerWidget {
       height: 2,
       child: loading
           ? const LinearProgressIndicator(semanticsLabel: 'Reading the folder')
-          : const Align(alignment: Alignment.topCenter, child: Divider()),
+          : line
+              ? const Align(alignment: Alignment.topCenter, child: Divider())
+              : null,
     );
   }
 }
@@ -195,12 +245,26 @@ class _Photos extends ConsumerStatefulWidget {
     super.key,
     required this.active,
     required this.compact,
+    required this.low,
+    required this.beside,
+    required this.messages,
+    required this.folderActions,
     required this.onExport,
     required this.onShortcuts,
   });
 
   final bool active;
   final bool compact;
+
+  /// Whether there is little height, so that only the most needed bars stay.
+  final bool low;
+
+  /// Whether the controls go beside the photos.
+  final bool beside;
+
+  /// Goes right above the photos.
+  final Widget messages;
+  final FolderActions folderActions;
   final VoidCallback onExport;
   final VoidCallback onShortcuts;
 
@@ -341,27 +405,51 @@ class _PhotosState extends ConsumerState<_Photos> {
     final single = ref.watch(
       cullControllerProvider.select((s) => s.layout == ReviewLayout.single),
     );
-    // On a phone held sideways the height is better spent on the photo.
-    final roomForFilmstrip = MediaQuery.sizeOf(context).height >= 480;
+    final photos = _nothingToShow
+        ? NothingToShow(onExport: widget.onExport)
+        : single
+            ? Stage(key: _stage, zoom: _zoom, images: _images)
+            : ContactSheet(key: _sheet, compact: compact);
+    final photosWithBars = LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          Expanded(child: photos),
+          if (!_nothingToShow)
+            DetailsBar(compact: compact, buttonsOnly: widget.low),
+          ShootMap(compact: compact),
+          // Gives way where there is hardly enough height for the photo
+          // itself. Stays when it is empty, so that the map does not move from
+          // one filter to the next.
+          if (single && constraints.maxHeight >= 400)
+            Filmstrip(compact: compact),
+          if (!widget.low) const SizedBox(height: 8),
+        ],
+      ),
+    );
     return ReviewKeyboard(
       active: widget.active,
       onAction: _onAction,
-      child: Column(
-        children: [
-          Expanded(
-            child: _nothingToShow
-                ? NothingToShow(onExport: widget.onExport)
-                : single
-                    ? Stage(key: _stage, zoom: _zoom, images: _images)
-                    : ContactSheet(key: _sheet, compact: compact),
-          ),
-          if (!_nothingToShow) DetailsBar(compact: compact),
-          ShootMap(compact: compact),
-          // Stays when it is empty, so that the map does not move from one
-          // filter to the next.
-          if (single && roomForFilmstrip) Filmstrip(compact: compact),
-          const SizedBox(height: 8),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final messages = _capped(widget.messages, constraints.maxHeight);
+          if (!widget.beside) {
+            return Column(
+              children: [messages, Expanded(child: photosWithBars)],
+            );
+          }
+          return SideControls(
+            folderActions: widget.folderActions,
+            onExport: widget.onExport,
+            deciding: !_nothingToShow,
+            child: Column(
+              children: [
+                messages,
+                Expanded(child: photos),
+                ShootMap(compact: compact),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

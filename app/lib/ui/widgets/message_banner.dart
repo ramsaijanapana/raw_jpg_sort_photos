@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
@@ -25,6 +27,9 @@ class MessageBanner extends StatelessWidget {
   final Widget? action;
   final VoidCallback? onDismiss;
 
+  /// The first line of the message, and everything that is next to it.
+  static const _firstLine = 44.0;
+
   @override
   Widget build(BuildContext context) {
     final (icon, color) = switch (tone) {
@@ -34,12 +39,13 @@ class MessageBanner extends StatelessWidget {
     };
     // Beside a button, a phone leaves the message a few words per line.
     final isCompact = MediaQuery.sizeOf(context).width < compactWidth;
+    final style = Theme.of(context).textTheme.bodyMedium!;
 
     return Semantics(
       liveRegion: true,
       container: true,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        padding: const EdgeInsets.fromLTRB(14, 2, 8, 2),
         decoration: BoxDecoration(
           color: Color.alphaBlend(
             color.withValues(alpha: 0.12),
@@ -51,8 +57,8 @@ class MessageBanner extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 7),
+            SizedBox(
+              height: _firstLine,
               child: Icon(icon, size: 20, color: color),
             ),
             const SizedBox(width: 12),
@@ -61,11 +67,13 @@ class MessageBanner extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Text(
-                      message,
-                      style: Theme.of(context).textTheme.bodyMedium,
+                    padding: EdgeInsets.symmetric(
+                      vertical: math.max(
+                        0,
+                        (_firstLine - lineHeightIn(context, style)) / 2,
+                      ),
                     ),
+                    child: Text(message, style: style),
                   ),
                   if (isCompact) ?action,
                 ],
@@ -73,13 +81,19 @@ class MessageBanner extends StatelessWidget {
             ),
             if (action != null && !isCompact) ...[
               const SizedBox(width: 8),
-              action!,
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: _firstLine),
+                child: Center(widthFactor: 1, heightFactor: 1, child: action),
+              ),
             ],
             if (onDismiss != null)
-              IconButton(
-                onPressed: onDismiss,
-                tooltip: 'Dismiss',
-                icon: const Icon(Icons.close, size: 18),
+              SizedBox.square(
+                dimension: _firstLine,
+                child: IconButton(
+                  onPressed: onDismiss,
+                  tooltip: 'Dismiss',
+                  icon: const Icon(Icons.close, size: 18),
+                ),
               ),
           ],
         ),

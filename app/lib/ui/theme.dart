@@ -84,6 +84,14 @@ abstract final class AppRadius {
 /// Below this width the app uses its phone layout.
 const compactWidth = 720.0;
 
+/// How much larger than usual the person has asked their system to make text.
+double textScaleOf(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(14) / 14;
+
+/// How high a line of text in [style] is at the person's text size.
+double lineHeightIn(BuildContext context, TextStyle style) =>
+    MediaQuery.textScalerOf(context).scale(style.fontSize!) * style.height!;
+
 /// How long a change takes to explain itself: a panel turning into its result,
 /// a photo landing in its folder. Zero for people who asked their system for
 /// less motion.

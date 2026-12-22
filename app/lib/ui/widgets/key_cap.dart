@@ -18,12 +18,13 @@ class KeyCap extends StatelessWidget {
     // Take on the surrounding text color, so that the key reads equally well
     // on a dark panel and on a bright button.
     final color = DefaultTextStyle.of(context).style.color ?? AppColors.ink;
+    final textScale = textScaleOf(context);
     return Semantics(
       label: label,
       excludeSemantics: true,
       child: Container(
-        height: 20,
-        constraints: const BoxConstraints(minWidth: 20),
+        height: 20 * textScale,
+        constraints: BoxConstraints(minWidth: 20 * textScale),
         padding: const EdgeInsets.symmetric(horizontal: 5),
         alignment: Alignment.center,
         decoration: BoxDecoration(
@@ -33,7 +34,7 @@ class KeyCap extends StatelessWidget {
         ),
         child: icon == null
             ? Text(label, style: DataText.small.copyWith(color: color))
-            : Icon(icon, size: 13, color: color),
+            : Icon(icon, size: 13 * textScale, color: color),
       ),
     );
   }

@@ -68,9 +68,7 @@ class _Step extends StatelessWidget {
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(title),
       content: AnimatedSize(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 150),
+        duration: motionOf(context),
         alignment: Alignment.topCenter,
         child: SizedBox(
           width: 400,

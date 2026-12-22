@@ -15,12 +15,16 @@ class ReviewTopBar extends StatelessWidget {
   const ReviewTopBar({
     super.key,
     required this.compact,
+    required this.low,
     required this.folderActions,
     required this.onExport,
     required this.onShortcuts,
   });
 
   final bool compact;
+
+  /// Folds the filters of the [compact] bar away, to take up less height.
+  final bool low;
   final FolderActions folderActions;
   final VoidCallback onExport;
   final VoidCallback onShortcuts;
@@ -38,23 +42,34 @@ class ReviewTopBar extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
+                  flex: 3,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: folder,
                   ),
                 ),
-                const _LayoutToggle(),
+                if (low) const Expanded(flex: 2, child: FilterMenu()),
+                const LayoutToggle(),
                 const SizedBox(width: 4),
-                ExportButton(onPressed: onExport),
+                ConstrainedBox(
+                  // Leaves some of a phone's width to the folder's name, also
+                  // with large text.
+                  constraints: BoxConstraints(
+                    maxWidth:
+                        MediaQuery.sizeOf(context).width * (low ? 0.25 : 0.42),
+                  ),
+                  child: ExportButton(onPressed: onExport, narrow: low),
+                ),
               ],
             ),
           ),
-          Row(
-            children: [
-              for (final filter in CullFilter.values)
-                Expanded(child: _FilterTab(filter, compact: true)),
-            ],
-          ),
+          if (!low)
+            Row(
+              children: [
+                for (final filter in CullFilter.values)
+                  Expanded(child: _FilterTab(filter, compact: true)),
+              ],
+            ),
         ],
       );
     }
@@ -72,8 +87,7 @@ class ReviewTopBar extends StatelessWidget {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final textScale = MediaQuery.textScalerOf(context).scale(1);
-        final oneLine = constraints.maxWidth >= 960 * textScale;
+        final oneLine = constraints.maxWidth >= 960 * textScaleOf(context);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -143,6 +157,15 @@ class _FolderAndFilters extends StatelessWidget {
   }
 }
 
+extension on CullFilter {
+  String get label => switch (this) {
+        CullFilter.all => 'All',
+        CullFilter.undecided => CullFlag.undecided.word,
+        CullFilter.keep => CullFlag.keep.word,
+        CullFilter.skip => CullFlag.skip.word,
+      };
+}
+
 /// Shows only some of the photos, and says how many there are of them.
 class _FilterTab extends ConsumerWidget {
   const _FilterTab(this.filter, {required this.compact});
@@ -158,16 +181,10 @@ class _FilterTab extends ConsumerWidget {
         ref.watch(cullControllerProvider.select((s) => s.filter == filter));
     final count =
         ref.watch(cullControllerProvider.select((s) => s.countFor(filter)));
-    final name = switch (filter) {
-      CullFilter.all => 'All',
-      CullFilter.undecided => CullFlag.undecided.word,
-      CullFilter.keep => CullFlag.keep.word,
-      CullFilter.skip => CullFlag.skip.word,
-    };
     final text = Theme.of(context).textTheme;
     final color = selected ? AppColors.ink : AppColors.inkMuted;
     final label = Text(
-      name,
+      filter.label,
       maxLines: 1,
       style:
           (compact ? text.labelSmall : text.labelLarge)?.copyWith(color: color),
@@ -180,7 +197,7 @@ class _FilterTab extends ConsumerWidget {
       button: true,
       selected: selected,
       inMutuallyExclusiveGroup: true,
-      label: '$name, ${counted(count, 'photo')}',
+      label: '${filter.label}, ${counted(count, 'photo')}',
       child: InkWell(
         onTap: () =>
             ref.read(cullControllerProvider.notifier).setFilter(filter),
@@ -200,12 +217,96 @@ class _FilterTab extends ConsumerWidget {
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
-                    children: [number, label],
+                    // Rather a little smaller than cut off.
+                    children: [
+                      number,
+                      FittedBox(fit: BoxFit.scaleDown, child: label),
+                    ],
                   )
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [label, const SizedBox(width: 6), number],
                   ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// All the [_FilterTab]s in the room of one, for where there is little width.
+class FilterMenu extends ConsumerWidget {
+  const FilterMenu({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (:filter, :count) = ref.watch(
+      cullControllerProvider
+          .select((s) => (filter: s.filter, count: s.countFor(s.filter))),
+    );
+    final text = Theme.of(context).textTheme;
+    return Semantics(
+      container: true,
+      button: true,
+      label: '${filter.label}, ${counted(count, 'photo')}',
+      child: PopupMenuButton<CullFilter>(
+        tooltip: 'Choose which photos to show',
+        position: PopupMenuPosition.under,
+        initialValue: filter,
+        onSelected: ref.read(cullControllerProvider.notifier).setFilter,
+        itemBuilder: (context) => [
+          for (final choice in CullFilter.values)
+            PopupMenuItem(
+              value: choice,
+              labelTextStyle: WidgetStatePropertyAll(
+                text.bodyMedium?.copyWith(
+                  color: choice == filter ? AppColors.accent : AppColors.ink,
+                ),
+              ),
+              child: Row(
+                spacing: 24,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(choice.label),
+                  Text(
+                    formatCount(
+                      ref.read(cullControllerProvider).countFor(choice),
+                    ),
+                    style: DataText.medium,
+                  ),
+                ],
+              ),
+            ),
+        ],
+        child: ExcludeSemantics(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(formatCount(count), style: DataText.medium),
+                        Text(
+                          filter.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelSmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.arrow_drop_down,
+                    size: 20,
+                    color: AppColors.inkMuted,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -241,8 +342,8 @@ class _LayoutSwitch extends ConsumerWidget {
 }
 
 /// [_LayoutSwitch] where there is no room for both choices.
-class _LayoutToggle extends ConsumerWidget {
-  const _LayoutToggle();
+class LayoutToggle extends ConsumerWidget {
+  const LayoutToggle({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -325,7 +426,11 @@ class SourceToggle extends ConsumerWidget {
         message: raw ? 'Show the JPG' : 'Show the RAW',
         child: TextButton.icon(
           onPressed: ref.read(cullControllerProvider.notifier).toggleSource,
-          style: TextButton.styleFrom(foregroundColor: AppColors.inkMuted),
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.inkMuted,
+            // The line it is on gives it its height.
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+          ),
           iconAlignment: IconAlignment.end,
           icon: const Icon(Icons.swap_horiz, size: 18),
           label: Text(raw ? 'RAW' : 'JPG'),
@@ -338,9 +443,16 @@ class SourceToggle extends ConsumerWidget {
 /// Names what it will do. Becomes the main action once there is nothing left
 /// to decide.
 class ExportButton extends ConsumerWidget {
-  const ExportButton({super.key, required this.onPressed});
+  const ExportButton({
+    super.key,
+    required this.onPressed,
+    this.narrow = false,
+  });
 
   final VoidCallback onPressed;
+
+  /// Puts the label on two lines where there is little width.
+  final bool narrow;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -349,17 +461,31 @@ class ExportButton extends ConsumerWidget {
         (s) => (kept: s.keptCount, done: s.undecidedCount == 0),
       ),
     );
+    final what = kept == 0 ? 'kept' : '${formatCount(kept)} kept';
+    final label = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        narrow ? 'Export\n$what' : 'Export $what',
+        textAlign: TextAlign.center,
+      ),
+    );
+    final style = narrow
+        ? const ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            ),
+          )
+        : null;
     if (kept == 0) {
-      return const MergeSemantics(
+      return MergeSemantics(
         child: Tooltip(
           message: 'Keep a photo first',
-          child: OutlinedButton(onPressed: null, child: Text('Export kept')),
+          child: OutlinedButton(onPressed: null, style: style, child: label),
         ),
       );
     }
-    final label = Text('Export ${formatCount(kept)} kept');
     return done
-        ? FilledButton(onPressed: onPressed, child: label)
-        : OutlinedButton(onPressed: onPressed, child: label);
+        ? FilledButton(onPressed: onPressed, style: style, child: label)
+        : OutlinedButton(onPressed: onPressed, style: style, child: label);
   }
 }

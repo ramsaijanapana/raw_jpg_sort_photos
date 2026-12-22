@@ -614,9 +614,11 @@ class _NotSharpYetState extends State<_NotSharpYet> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
                 const SizedBox(width: 10),
-                Text(
-                  'Loading the sharp version',
-                  style: Theme.of(context).textTheme.bodySmall,
+                Flexible(
+                  child: Text(
+                    'Loading the sharp version',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ),
               ],
             ),
@@ -722,9 +724,7 @@ class _EdgeButtonState extends ConsumerState<_EdgeButton> {
                   ignoring: !visible,
                   child: AnimatedOpacity(
                     opacity: visible ? 1 : 0,
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 120),
+                    duration: motionOf(context),
                     alwaysIncludeSemantics: true,
                     child: button,
                   ),

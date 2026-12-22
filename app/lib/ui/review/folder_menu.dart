@@ -22,13 +22,17 @@ class FolderActions {
 
 /// The name of the open folder, with everything about folders behind it.
 class FolderMenu extends ConsumerWidget {
-  const FolderMenu(this.actions, {super.key});
+  const FolderMenu(this.actions, {super.key, this.narrow = false});
 
   final FolderActions actions;
+
+  /// Gives the name a second line where there is little width.
+  final bool narrow;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final path = ref.watch(cullControllerProvider.select((s) => s.dir!.path));
+    final text = Theme.of(context).textTheme;
     return Semantics(
       container: true,
       button: true,
@@ -41,19 +45,26 @@ class FolderMenu extends ConsumerWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 44),
           child: Padding(
-            padding: const EdgeInsets.only(left: 8, right: 4),
+            padding: narrow
+                ? const EdgeInsets.only(left: 4)
+                : const EdgeInsets.only(left: 8, right: 4),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Flexible(
+                  fit: narrow ? FlexFit.tight : FlexFit.loose,
                   child: Text(
                     p.basename(path),
-                    maxLines: 1,
+                    maxLines: narrow ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: narrow ? text.titleSmall : text.titleMedium,
                   ),
                 ),
-                const Icon(Icons.arrow_drop_down, color: AppColors.inkMuted),
+                Icon(
+                  Icons.arrow_drop_down,
+                  size: narrow ? 20 : 24,
+                  color: AppColors.inkMuted,
+                ),
               ],
             ),
           ),
