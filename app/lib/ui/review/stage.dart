@@ -71,6 +71,9 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   /// The photo on the stage and the file it is shown from.
   ({String id, String path})? _shown;
   ValueListenable<StagePhoto>? _shownPhoto;
+
+  /// The id of the photo whose size the zoom was told last.
+  String? _sizedPhoto;
   final _exposures = <String, ProviderSubscription<Object?>>{};
   late bool _zoomed = widget.zoom.zoomed;
   late bool _hold = widget.zoom.hold;
@@ -104,7 +107,7 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   @override
   void dispose() {
     widget.zoom.removeListener(_onZoom);
-    _shownPhoto?.removeListener(_onImage);
+    _shownPhoto?.removeListener(_showSize);
     _resizing?.cancel();
     _zoomMotion.dispose();
     _swipe.dispose();
@@ -150,11 +153,10 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
     final path = previewPathFor(photo, state.source);
     final next = likelyNext(state);
     if (path != _shown?.path) {
-      final samePhoto = photo.id == _shown?.id;
       _shown = (id: photo.id, path: path);
-      _shownPhoto?.removeListener(_onImage);
-      _shownPhoto = widget.images.photo(path)..addListener(_onImage);
-      _showSize(samePhoto: samePhoto);
+      _shownPhoto?.removeListener(_showSize);
+      _shownPhoto = widget.images.photo(path)..addListener(_showSize);
+      _showSize();
       // Reading it ahead of time may have failed only because its drive was
       // gone for a moment.
       if (_shownPhoto!.value.unavailable) _tryAgain();
@@ -200,11 +202,12 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
       ? (path == photo.jpg!.path ? photo.raw!.path : photo.jpg!.path)
       : null;
 
-  void _onImage() => _showSize(samePhoto: false);
-
-  void _showSize({required bool samePhoto}) {
-    final size = _shownPhoto?.value.size;
-    if (size != null) widget.zoom.show(size, samePhoto: samePhoto);
+  /// Tells the zoom how large the photo is, once that has been read.
+  void _showSize() {
+    final (id, size) = (_shown?.id, _shownPhoto?.value.size);
+    if (size == null) return;
+    widget.zoom.show(size, samePhoto: id == _sizedPhoto);
+    _sizedPhoto = id;
   }
 
   // ---- Zoom ----------------------------------------------------------------

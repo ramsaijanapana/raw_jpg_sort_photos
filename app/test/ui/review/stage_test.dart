@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:photo_sorter/core/exif_reader.dart';
 import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/ui/review/stage.dart';
@@ -122,6 +123,27 @@ void main() {
     await review.open(folder);
     await _ready(review, [1]);
     expect(_zoom(tester).photoRect.size.aspectRatio, closeTo(2 / 3, 0.01));
+  });
+
+  testWidgets('another card never shows the exposure of the one before',
+      (tester) async {
+    final folder = makeShoot(1);
+    FutureOr<ExifSummary?> card = exposure;
+    final review = await ReviewTester.pump(
+      tester,
+      folder: folder,
+      details: (_) => card,
+    );
+    expect(find.text('ISO 100'), findsOneWidget);
+
+    // In the same drive, with the same names, but slower to answer.
+    final read = Completer<ExifSummary?>();
+    card = read.future;
+    await review.open(folder);
+    expect(find.text('ISO 100'), findsNothing);
+    read.complete(const ExifSummary(iso: 'ISO 6400'));
+    await review.settle();
+    expect(find.text('ISO 6400'), findsOneWidget);
   });
 
   testWidgets('another folder comes first, and nothing of the last one is read',
@@ -401,6 +423,42 @@ void main() {
       await review.press(LogicalKeyboardKey.arrowRight);
       expect(_zoom(tester).zoomed, isFalse);
       expect(find.text('Zoom held'), findsNothing);
+    });
+
+    testWidgets('stays with the photo when R shows its other file',
+        (tester) async {
+      // What the RAW files of many cameras hold is smaller than the JPG.
+      final small = await tester.runAsync(() => makePreview(1500, 1000));
+      review = await ReviewTester.pump(
+        tester,
+        folder: makeShoot(3),
+        previews: (path) => switch (p.basename(path)) {
+          'DSC0002.ARW' => Completer<Never>().future,
+          final name => name.endsWith('.ARW') ? small : preview,
+        },
+      );
+      await _ready(review, [1]);
+      final stage = tester.getRect(find.byType(Stage));
+      await tester.tapAt(stage.center + const Offset(200, 90));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(stage.center + const Offset(200, 90));
+      await review.settle();
+      await _ready(review, [1], full: true);
+      final zoomed = _zoom(tester).value.clone();
+      expect(_zoom(tester).percent, 100);
+
+      await review.press(LogicalKeyboardKey.keyR);
+      await _ready(review, [1], full: true);
+      expect(_zoom(tester).percent, 200);
+      expect(_zoom(tester).value, matrixMoreOrLessEquals(zoomed, epsilon: 1));
+
+      // Another photo is shown at the same percentage, also when only its
+      // second file can be read.
+      await review.press(LogicalKeyboardKey.keyL);
+      await review.press(LogicalKeyboardKey.arrowRight);
+      await review.press(LogicalKeyboardKey.keyR);
+      await _ready(review, [2], full: true);
+      expect(_zoom(tester).percent, 200);
     });
 
     testWidgets('is held across the contact sheet', (tester) async {

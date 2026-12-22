@@ -140,8 +140,10 @@ class PhotoFacts extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Without what is there while it loads again: that belongs to a photo of
+    // the same name in the folder before.
     final exif = ref.watch(showExposureProvider)
-        ? ref.watch(exifProvider(photo.primary.path)).value
+        ? ref.watch(exifProvider(photo.primary.path)).unwrapPrevious().value
         : null;
     final facts = [
       if (showFiles) filesOf(photo),
