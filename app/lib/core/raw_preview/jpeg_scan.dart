@@ -94,6 +94,9 @@ class JpegHeader {
     final (exif, range) = (this.exif, _exif);
     if (exif == null || range == null) return null;
     final end = range.offset + range.length;
+    // More fields than any camera writes. A damaged block can hold thousands
+    // that all point to thousands of others.
+    var patience = 1000;
 
     /// The first valid answer in the directory at [offset], or in the one with
     /// the exposure details that the [main] one points to.
@@ -102,7 +105,7 @@ class JpegHeader {
       final count = start > end ? null : _source.read(start - 2, 2);
       if (count == null) return null;
       final fields = ByteData.sublistView(count).getUint16(0, exif.endian);
-      for (var i = 0; i < fields; i++) {
+      for (var i = 0; i < fields && patience-- > 0; i++) {
         final at = start + i * 12;
         final bytes = at + 12 > end ? null : _source.read(at, 12);
         if (bytes == null) return null;
@@ -172,7 +175,7 @@ List<ByteRange> findJpegs(ByteSource source) {
   // so there is a limit to how much gets wasted.
   var patience = 8 * source.length;
   var at = 0;
-  while (patience > 0) {
+  while (patience > 0 && found.length < _maxJpegs) {
     final start = _findMarker(source, at, (marker) => marker == 0xD8);
     if (start == null) break;
     _Segment? last;
@@ -187,11 +190,18 @@ List<ByteRange> findJpegs(ByteSource source) {
       // After a scan header (0xDA) comes picture data without a length, which
       // was read up to the point where it broke off.
       final end = last?.marker == 0xDA ? source.length : last?.offset ?? at;
-      patience -= end - start + 64;
+      patience -= end - start + _maxPadding;
     }
   }
   return found;
 }
+
+/// More than any RAW file holds, even with sensor data in hundreds of tiles. A
+/// damaged one can be nothing but empty JPEGs.
+const _maxJpegs = 1000;
+
+/// More bytes of padding than any JPEG has. A damaged one can be nothing else.
+const _maxPadding = 1000;
 
 typedef _Segment = ({int marker, int offset});
 
@@ -201,12 +211,14 @@ Iterable<_Segment> _segments(ByteSource source, int offset) sync* {
   final start = source.read(offset, 2);
   if (start == null || start[0] != 0xFF || start[1] != 0xD8) return;
   var at = offset + 2;
-  while (true) {
+  var padding = 0;
+  while (padding < _maxPadding) {
     final head = source.read(at, 2);
     if (head == null || head[0] != 0xFF) return;
     final marker = head[1];
     if (marker == 0xFF) {
-      at++; // Padding before the marker.
+      padding++;
+      at++;
       continue;
     }
     final known = marker >= 0xC0 && marker <= 0xCF ||
@@ -239,8 +251,12 @@ Iterable<_Segment> _segments(ByteSource source, int offset) sync* {
 /// The first offset from [at] on where 0xFF is followed by a byte that
 /// [wanted] accepts, or null.
 int? _findMarker(ByteSource source, int at, bool Function(int marker) wanted) {
-  while (at < source.length - 1) {
-    final bytes = source.read(at, min(256 * 1024, source.length - at))!;
+  // Starts with a small piece, because the search may be over soon and begin
+  // anew right behind that place, any number of times.
+  for (var size = 1024;
+      at < source.length - 1;
+      size = min(4 * size, 256 * 1024)) {
+    final bytes = source.read(at, min(size, source.length - at))!;
     for (var i = 0; i < bytes.length - 1; i++) {
       if (bytes[i] == 0xFF && wanted(bytes[i + 1])) return at + i;
     }
