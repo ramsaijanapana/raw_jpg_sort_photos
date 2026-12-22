@@ -8,6 +8,49 @@ import 'package:photo_sorter/core/models.dart';
 
 import 'file_helpers.dart';
 
+/// Does something each time an unfinished file is about to be flushed.
+base class _BeforeFlush extends IOOverrides {
+  _BeforeFlush(this._action);
+
+  final void Function() _action;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path.endsWith('.tmp') ? _UnfinishedFile(file, _action) : file;
+  }
+}
+
+class _UnfinishedFile implements File {
+  _UnfinishedFile(this._file, this._beforeFlush);
+
+  final File _file;
+  final void Function() _beforeFlush;
+
+  @override
+  String get path => _file.path;
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) =>
+      _file.writeAsString(contents);
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) {
+    _beforeFlush();
+    return _file.open(mode: mode);
+  }
+
+  @override
+  Future<File> rename(String newPath) => _file.rename(newPath);
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => _file.delete();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Directory tmp;
 
@@ -276,6 +319,21 @@ void main() {
     });
   });
 
+  test('a damaged file that is locked is not copied over and over', () async {
+    final file = put(tmp, cullSessionFileName, '{"IMG_1":"keep","IMG_2":"ke');
+    if (!lockOrSkip(file)) return;
+    final before = treeOf(tmp);
+
+    for (var i = 0; i < 3; i++) {
+      final session = await CullSession.load(tmp);
+
+      expect(session.flags, {'IMG_1': CullFlag.keep});
+      expect(session.loadIssue, contains('1 decision was recovered'));
+      expect(session.loadIssue, isNot(contains('kept')));
+    }
+    expect(treeOf(tmp), before);
+  });
+
   group('a file that cannot be read', () {
     test('is an error rather than an empty session', () async {
       Directory(p.join(tmp.path, cullSessionFileName)).createSync();
@@ -291,6 +349,146 @@ void main() {
         CullSession.load(Directory(p.join(tmp.path, 'gone'))),
         throwsA(isA<FileSystemException>()),
       );
+    });
+  });
+
+  group('while another window or computer decides in the same folder', () {
+    Map<String, dynamic> saved() {
+      final file = File(p.join(tmp.path, cullSessionFileName));
+      return jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    }
+
+    /// What the other one leaves behind: always a whole file.
+    void othersSave(Map<String, String> decisions) =>
+        put(tmp, cullSessionFileName, jsonEncode(decisions));
+
+    /// The decisions as this window shows them, and what saves them.
+    Future<(Map<String, CullFlag>, SessionWriter)> open() async {
+      final session = await CullSession.load(tmp);
+      return (Map.of(session.flags), SessionWriter(tmp));
+    }
+
+    test('both keep what they decided', () async {
+      othersSave({'IMG_1': 'keep'});
+      final (flags, writer) = await open();
+
+      othersSave({'IMG_1': 'keep', 'IMG_2': 'skip'});
+      await writer.write(flags..['IMG_3'] = CullFlag.keep);
+      expect(saved(), {'IMG_1': 'keep', 'IMG_2': 'skip', 'IMG_3': 'keep'});
+
+      // Again, now that this window has saved something itself.
+      othersSave({...saved().cast(), 'IMG_4': 'skip'});
+      await writer.write(flags..['IMG_5'] = CullFlag.keep);
+      expect(saved(), {
+        'IMG_1': 'keep',
+        'IMG_2': 'skip',
+        'IMG_3': 'keep',
+        'IMG_4': 'skip',
+        'IMG_5': 'keep',
+      });
+    });
+
+    test('a change counts, wherever it was made', () async {
+      othersSave({'A': 'keep', 'B': 'keep', 'C': 'keep', 'D': 'keep'});
+      final (flags, writer) = await open();
+
+      othersSave({'A': 'skip', 'C': 'keep', 'D': 'skip'});
+      flags
+        ..remove('C')
+        ..['D'] = CullFlag.undecided;
+      await writer.write(flags);
+
+      expect(saved(), {'A': 'skip'});
+    });
+
+    test('of two decisions on one photo, the last one counts', () async {
+      othersSave({'A': 'keep'});
+      final (flags, writer) = await open();
+
+      othersSave({'A': 'skip', 'B': 'keep'});
+      await writer.write(flags..['B'] = CullFlag.skip);
+
+      expect(saved(), {'A': 'skip', 'B': 'skip'});
+    });
+
+    test('a save that failed is made up for', () async {
+      othersSave({'A': 'keep'});
+      final (flags, writer) = await open();
+      final file = File(p.join(tmp.path, cullSessionFileName));
+      if (!lockOrSkip(file)) return;
+      expect(await writer.write(flags..['B'] = CullFlag.keep), isFalse);
+      unlock(file);
+
+      othersSave({'A': 'keep', 'C': 'skip'});
+      expect(await writer.write(flags..['D'] = CullFlag.keep), isTrue);
+
+      expect(saved(), {'A': 'keep', 'B': 'keep', 'C': 'skip', 'D': 'keep'});
+    });
+
+    test('even at the very same moment', () async {
+      othersSave({'A': 'keep'});
+      final (flags, writer) = await open();
+      var others = 0;
+      IOOverrides.global = _BeforeFlush(() {
+        if (others < 3) othersSave({...saved().cast(), 'B${others++}': 'skip'});
+      });
+      addTearDown(() => IOOverrides.global = null);
+
+      expect(await writer.write(flags..['C'] = CullFlag.keep), isTrue);
+
+      expect(
+        saved(),
+        {'A': 'keep', 'B0': 'skip', 'B1': 'skip', 'B2': 'skip', 'C': 'keep'},
+      );
+      expect(treeOf(tmp), hasLength(1));
+    });
+
+    test('a file that is gone or damaged is written in full', () async {
+      final file = File(p.join(tmp.path, cullSessionFileName));
+      for (final breakIt in [
+        file.deleteSync,
+        () => file.writeAsStringSync('{"A":"keep","C":"skip","D":"sk'),
+      ]) {
+        othersSave({'A': 'keep', 'B': 'skip', 'E': 'keep'});
+        final (flags, writer) = await open();
+
+        breakIt();
+        await writer.write(flags..remove('E'));
+
+        expect(saved(), containsPair('A', 'keep'));
+        expect(saved(), containsPair('B', 'skip'));
+        expect(saved(), isNot(contains('E')));
+      }
+      expect(saved(), containsPair('C', 'skip'));
+    });
+
+    test('of a file that is gone, the other one may be first', () async {
+      othersSave({'A': 'keep', 'B': 'keep'});
+      final (flags, writer) = await open();
+      File(p.join(tmp.path, cullSessionFileName)).deleteSync();
+      var isBack = false;
+      IOOverrides.global = _BeforeFlush(() {
+        if (!isBack) othersSave({'A': 'skip', 'B': 'keep'});
+        isBack = true;
+      });
+      addTearDown(() => IOOverrides.global = null);
+
+      await writer.write(flags..['C'] = CullFlag.keep);
+
+      expect(saved(), {'A': 'skip', 'B': 'keep', 'C': 'keep'});
+    });
+
+    test('a file that cannot be read is not replaced', () async {
+      othersSave({'A': 'keep'});
+      final (flags, writer) = await open();
+      final file = File(p.join(tmp.path, cullSessionFileName))..deleteSync();
+      Directory(file.path).createSync();
+
+      expect(await writer.write(flags..['B'] = CullFlag.skip), isFalse);
+
+      Directory(file.path).deleteSync();
+      expect(await writer.write(flags), isTrue);
+      expect(saved(), {'A': 'keep', 'B': 'skip'});
     });
   });
 

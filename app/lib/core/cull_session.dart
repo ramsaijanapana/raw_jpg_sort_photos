@@ -6,11 +6,18 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'file_transfer.dart';
 import 'models.dart';
+import 'path_lock.dart';
 import 'photo_names.dart';
 
 /// File name used to persist cull session data. Backward-compatible with
 /// the Python app's cull_session.json format.
 const String cullSessionFileName = 'cull_session.json';
+
+final _sessionFile = RegExp(r'^cull_session(\.damaged( \(\d+\))?)?\.json$');
+
+/// Whether the app made the file called [name] for its decisions. That can also
+/// be a damaged one that it kept.
+bool isCullSessionFile(String name) => _sessionFile.hasMatch(name);
 
 /// Manages per-folder cull decisions (keep/skip/undecided) for a set of
 /// photos, by [PhotoPair.id].
@@ -42,17 +49,28 @@ class CullSession {
   /// Throws a [FileSystemException] when the file cannot be read or [folder]
   /// is gone. An empty session would replace the file with the next save.
   static Future<CullSession> load(Directory folder) =>
-      _inTurn(folder, () => _read(folder));
+      _inTurn(folder, () async {
+        final session = await _parse(await _read(folder), folder);
+        _lastKnown[_keyOf(folder)] = CullSession(session?._flags);
+        return session ?? CullSession();
+      });
 
-  static Future<CullSession> _read(Directory folder) async {
-    final file = File(p.join(folder.path, cullSessionFileName));
-    final Uint8List bytes;
+  static File _fileIn(Directory folder) =>
+      File(p.join(folder.path, cullSessionFileName));
+
+  /// What is in the file in [folder], or null when there is none.
+  static Future<Uint8List?> _read(Directory folder) async {
     try {
-      bytes = await file.readAsBytes();
+      return await _fileIn(folder).readAsBytes();
     } on PathNotFoundException {
       if (!await folder.exists()) rethrow;
-      return CullSession();
+      return null;
     }
+  }
+
+  /// The decisions in [bytes], which come from the file in [folder].
+  static Future<CullSession?> _parse(Uint8List? bytes, Directory folder) async {
+    if (bytes == null) return null;
     try {
       if (jsonDecode(utf8.decode(bytes)) case final Map<String, dynamic> saved) {
         return CullSession({
@@ -64,7 +82,7 @@ class CullSession {
     } on FormatException {
       // Damaged, like valid JSON of any other type.
     }
-    return _recover(file, bytes);
+    return _recover(_fileIn(folder), bytes);
   }
 
   static const _flagsByName = {'keep': CullFlag.keep, 'skip': CullFlag.skip};
@@ -96,22 +114,29 @@ class CullSession {
     };
     final damaged = 'The saved decisions for this folder were damaged, $found.';
     try {
-      final kept = await _keepCopy(file);
-      await CullSession(flags)._write(file.parent);
-      return CullSession(flags, '$damaged The damaged file was kept as $kept.');
+      final copy = await _copyOf(file);
+      if (await CullSession(flags)._write(file.parent)) {
+        final name = p.basename(copy.path);
+        return CullSession(
+          flags,
+          '$damaged The damaged file was kept as $name.',
+        );
+      }
+      // It is still in its place, and would be copied again every time.
+      await copy.delete();
     } on FileSystemException {
-      return CullSession(flags, damaged);
+      // What was recovered counts all the same.
     }
+    return CullSession(flags, damaged);
   }
 
-  static Future<String> _keepCopy(File file) async {
+  static Future<File> _copyOf(File file) async {
     for (var number = 0;; number++) {
       final name = numberedName('cull_session.damaged.json', number);
       final path = p.join(file.parent.path, name);
-      final type = await FileSystemEntity.type(path, followLinks: false);
-      if (type != FileSystemEntityType.notFound) continue;
+      if (await isTaken(path)) continue;
       await copyFile(file, path);
-      return name;
+      return File(path);
     }
   }
 
@@ -123,10 +148,75 @@ class CullSession {
   /// be written.
   Future<bool> save(Directory folder) {
     final snapshot = CullSession(_flags);
-    return _inTurn(folder, () => snapshot._write(folder));
+    return _inTurn(folder, () async {
+      final saved = await snapshot._write(folder);
+      if (saved) _lastKnown[_keyOf(folder)] = snapshot;
+      return saved;
+    });
   }
 
-  Future<bool> _write(Directory folder) async {
+  /// Saves what has changed in this session since the app last loaded or saved
+  /// the decisions in [folder].
+  ///
+  /// Whatever else is in the file by now stays. Another window of the app may
+  /// be open on the same folder, or another computer that shares the drive, and
+  /// this session knows nothing of the decisions made there.
+  Future<bool> _writeChanges(Directory folder) async {
+    final known = _lastKnown[_keyOf(folder)] ?? CullSession();
+    var wasDamaged = false;
+    final bool saved;
+    try {
+      saved = await _update(folder, (there) {
+        // What a lost or damaged file does not say is missing, not undecided.
+        // A damaged one stays incomplete when it has been recovered.
+        wasDamaged |= there?.loadIssue != null;
+        final isWhole = there != null && !wasDamaged;
+        final result = CullSession(there?._flags);
+        for (final id in {...known._flags.keys, ..._flags.keys}) {
+          final flag = flagFor(id);
+          if (!isWhole || flag != known.flagFor(id)) result.setFlag(id, flag);
+        }
+        return result;
+      });
+    } on FileSystemException {
+      return false;
+    }
+    if (saved) _lastKnown[_keyOf(folder)] = this;
+    return saved;
+  }
+
+  /// Replaces the decisions in [folder] by what [change] makes of them, unless
+  /// that is null. It is given null when there is no file.
+  ///
+  /// Starts over when somebody else has saved decisions in the meantime. They
+  /// would be lost otherwise.
+  ///
+  /// Returns false when they could not be written, and throws a
+  /// [FileSystemException] when they cannot be read.
+  static Future<bool> _update(
+    Directory folder,
+    CullSession? Function(CullSession? there) change,
+  ) async {
+    while (true) {
+      final before = await _read(folder);
+      final result = change(await _parse(before, folder));
+      if (result == null) return true;
+      var isLatest = true;
+      final written = await result._write(
+        folder,
+        onlyIf: () async => isLatest = _same(before, await _read(folder)),
+      );
+      if (written || isLatest) return written;
+    }
+  }
+
+  static bool _same(Uint8List? a, Uint8List? b) =>
+      a == null || b == null ? a == b : latin1.decode(a) == latin1.decode(b);
+
+  Future<bool> _write(
+    Directory folder, {
+    Future<bool> Function()? onlyIf,
+  }) async {
     final json = _escapeNonAscii(
       jsonEncode({
         for (final MapEntry(key: id, value: flag) in _flags.entries)
@@ -137,16 +227,19 @@ class CullSession {
     try {
       await unfinished.writeAsString(json);
       await flushToDisk(unfinished.path, json.length);
-      await unfinished.rename(p.join(folder.path, cullSessionFileName));
-      return true;
-    } on FileSystemException {
-      try {
-        await unfinished.delete();
-      } on FileSystemException {
-        // Never created, or on a drive that is gone.
+      if (onlyIf == null || await onlyIf()) {
+        await unfinished.rename(_fileIn(folder).path);
+        return true;
       }
-      return false;
+    } on FileSystemException {
+      // On a drive that is full, write-protected or gone.
     }
+    try {
+      await unfinished.delete();
+    } on FileSystemException {
+      // Never created, or gone with the drive.
+    }
+    return false;
   }
 
   /// Stores the decisions in [folder] under new ids, if there are any. Then
@@ -160,24 +253,28 @@ class CullSession {
     Future<Map<String, String>> Function() findNewIds,
   ) =>
       _inTurn(folder, () async {
-        final path = p.join(folder.path, cullSessionFileName);
-        final type = await FileSystemEntity.type(path);
+        final type = await FileSystemEntity.type(_fileIn(folder).path);
         if (type == FileSystemEntityType.notFound) return null;
         final newIds = await findNewIds();
         if (newIds.isEmpty) return null;
 
-        final session = await _read(folder);
-        final before = Map.of(session._flags);
-        if ([...newIds.keys, ...newIds.values].any(before.containsKey)) {
-          newIds.keys.forEach(session._flags.remove);
-          newIds.forEach((id, newId) {
-            session.setFlag(newId, before[id] ?? CullFlag.undecided);
-          });
-          if (!await session._write(folder)) {
-            return 'The decisions on photos that share a name can’t be saved';
+        String? issue;
+        final saved = await _update(folder, (there) {
+          issue ??= there?.loadIssue;
+          final before = there?._flags ?? const {};
+          if (![...newIds.keys, ...newIds.values].any(before.containsKey)) {
+            return null;
           }
-        }
-        return session.loadIssue;
+          final result = CullSession(before);
+          newIds.keys.forEach(result._flags.remove);
+          newIds.forEach((id, newId) {
+            result.setFlag(newId, before[id] ?? CullFlag.undecided);
+          });
+          return result;
+        });
+        return saved
+            ? issue
+            : 'The decisions on photos that share a name can’t be saved';
       });
 
   /// Python reads files in an encoding that depends on the system. In ASCII,
@@ -210,6 +307,9 @@ class CullSession {
 ///
 /// Decisions can arrive faster than a slow card can store them. Writes never
 /// overlap, and while one is running only the newest snapshot is kept waiting.
+///
+/// Decisions that another window or computer has saved in the meantime stay in
+/// the file. Of two on the same photo, the last one counts.
 class SessionWriter {
   SessionWriter(this.folder);
 
@@ -220,32 +320,49 @@ class SessionWriter {
 
   /// Saves [flags]. Completes with true once this snapshot, or a newer one,
   /// is safely on disk, and with false if that failed.
+  ///
+  /// [flags] have to build on what was last loaded from the folder: a decision
+  /// from there that is missing in them has been taken back.
   Future<bool> write(Map<String, CullFlag> flags) {
     _newest = CullSession(flags);
     return _waiting ??= _inTurn(folder, () {
       _waiting = null;
-      return _newest!._write(folder);
+      return _newest!._writeChanges(folder);
     });
   }
 }
 
+/// The decisions of each folder as the app last loaded or saved them.
+final _lastKnown = <String, CullSession>{};
+
 /// The last thing asked for with the decisions of each folder.
 final _lastTurns = <String, Future<void>>{};
 
+String _keyOf(Directory folder) => p.canonicalize(folder.path);
+
 /// Does [work] when everything asked for earlier with the decisions in
-/// [folder] is done.
+/// [folder] is done, and no other window works with them.
 ///
 /// A folder can be opened again while its last decisions are still on their
 /// way to a slow card.
 Future<T> _inTurn<T>(Directory folder, Future<T> Function() work) {
-  final key = p.canonicalize(folder.path);
+  final key = _keyOf(folder);
   final result = Completer<T>();
   // In the root zone, because a turn must not depend on the zone of the one
   // before it. The clock of a widget test, for example, can stand still.
   Zone.root.run(() {
     _lastTurns[key] = (_lastTurns[key] ?? Future<void>.value())
-        .then((_) => work())
+        .then((_) => _alone(folder, work))
         .then(result.complete, onError: result.completeError);
   });
   return result.future;
+}
+
+Future<T> _alone<T>(Directory folder, Future<T> Function() work) async {
+  final lock = await PathLock.of([p.join(folder.path, cullSessionFileName)]);
+  try {
+    return await work();
+  } finally {
+    lock?.release();
+  }
 }
