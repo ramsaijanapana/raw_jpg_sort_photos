@@ -103,6 +103,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Would seem to be about the next folder, however that came to be open.
+    ref.listen(cullControllerProvider.select((s) => s.dir?.path), (_, _) {
+      if (_warning != null) setState(() => _warning = null);
+    });
     final photos = ref.watch(cullControllerProvider.select((s) => s.pairs));
     return FolderDropTarget(
       message: 'Drop a folder to review its photos',

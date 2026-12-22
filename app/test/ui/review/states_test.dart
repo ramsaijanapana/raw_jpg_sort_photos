@@ -158,6 +158,20 @@ void main() {
       expect(review.current, 2);
     });
 
+    testWidgets('is no longer talked about once another one is open',
+        (tester) async {
+      const warning = '“Birds” could not be found.';
+      final review = await ReviewTester.pump(tester);
+      review.filePick.warning = warning;
+      await tester.tap(find.text('Open a folder'));
+      await review.settle();
+      expect(find.text(warning), findsOneWidget);
+
+      // As the Sort screen does when it hands over its photos.
+      await review.open(makeShoot(2));
+      expect(find.text(warning), findsNothing);
+    });
+
     testWidgets('is explained when the app may not read it', (tester) async {
       final review = await ReviewTester.pump(tester);
       review.filePick.warning = 'This folder can’t be read directly.';
