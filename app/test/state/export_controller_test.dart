@@ -125,11 +125,25 @@ void main() {
     expect(namesIn(selects), ['IMG_1.ARW', 'IMG_1.JPG']);
   });
 
-  test('to a part of the open folder shows up there', () async {
-    await run(Directory(p.join(shoot.path, 'RAW')));
-    expect(namesIn(shoot), contains('RAW/IMG_1.ARW'));
-    final cull = app.read(cullControllerProvider);
-    expect(cull.pairs, hasLength(6));
-    expect(cull.keptCount, 1);
+  test('does not double the photos in the folder that is reviewed', () async {
+    final raws = Directory(p.join(shoot.path, 'RAW'))..createSync();
+    final before = treeOf(shoot);
+    final link = linkOrSkip(p.join(selects.path, 'link'), shoot.path);
+    for (final folder in [shoot, raws, if (link != null) Directory(link.path)]) {
+      await run(folder);
+      expect(now().phase, ExportPhase.error, reason: folder.path);
+      expect(
+        now().message,
+        'Nothing was exported. You are reviewing the photos in '
+        '“${p.basename(folder.path)}” right now. Choose another folder for the '
+        'copies.',
+      );
+      expect(treeOf(shoot), before);
+    }
+
+    // Review does not look any deeper.
+    final within = Directory(p.join(shoot.path, 'Selects'))..createSync();
+    await run(within);
+    expect(now().result!.copied, 2);
   });
 }

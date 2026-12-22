@@ -49,6 +49,13 @@ class ExportController extends Notifier<ExportUiState> {
 
     _cancelRequested = false;
     state = const ExportUiState(phase: ExportPhase.running);
+    final reviewed = await photoFoldersOf(folder.path);
+    if (reviewed.contains(await realPath(destination))) {
+      return _fail(
+        'You are reviewing the photos in “${p.basename(destination)}” right '
+        'now. Choose another folder for the copies.',
+      );
+    }
     if (await _isOnTheMove(folder)) {
       return _fail(
         'The photos in “${p.basename(folder.path)}” are being moved right now. '
@@ -82,8 +89,6 @@ class ExportController extends Notifier<ExportUiState> {
     }
     if (!ref.mounted) return;
     state = ExportUiState(phase: ExportPhase.done, result: result);
-    // The photos may have been exported to a part of the open folder.
-    await ref.read(cullControllerProvider.notifier).catchUp(destination);
   }
 
   /// Whether a sort, or taking one back, is moving photos of [folder].

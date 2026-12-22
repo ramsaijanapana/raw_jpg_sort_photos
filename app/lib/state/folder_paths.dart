@@ -17,16 +17,18 @@ Future<String> realPath(String path) async {
   }
 }
 
+/// The real places of the photos that Review shows of the folder [open], which
+/// can be in its subfolders RAW and JPG as well.
+Future<Set<String>> photoFoldersOf(String open) async => {
+      await realPath(open),
+      for (final name in const ['RAW', 'JPG'])
+        await realPath(p.join(open, name)),
+    };
+
 /// Whether a sort of the folder [sorted], or one that brings photos there, can
 /// touch photos that Review shows of the folder [open].
-///
-/// Both look into the subfolders RAW and JPG as well.
 Future<bool> sharePhotos(String open, String sorted) async {
-  Future<Set<String>> partsOf(String folder) async => {
-        await realPath(folder),
-        for (final name in const ['RAW', 'JPG'])
-          await realPath(p.join(folder, name)),
-      };
-  final parts = await partsOf(open);
-  return parts.intersection(await partsOf(sorted)).isNotEmpty;
+  // A sort goes about the same places.
+  final folders = await photoFoldersOf(open);
+  return folders.intersection(await photoFoldersOf(sorted)).isNotEmpty;
 }
