@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -136,10 +137,10 @@ void main() {
   group('Picking a folder', () {
     late PrefsService prefs;
 
-    void onIOS(Object? Function() pickFolder) {
+    void onIOS(FutureOr<Object?> Function() pickFolder) {
       messenger.setMockMethodCallHandler(
         FolderAccessService.channel,
-        (call) async => call.method == 'pickFolder' ? pickFolder() : null,
+        (call) async => call.method == 'pickFolder' ? await pickFolder() : null,
       );
       addTearDown(
         () => messenger.setMockMethodCallHandler(
@@ -168,6 +169,29 @@ void main() {
     test('is quiet when the picker is closed', () async {
       onIOS(() => null);
       expect(await service.pickDirectory(), (path: null, warning: null));
+    });
+
+    test('opens one picker for a double click, and later on another',
+        () async {
+      final open = <Completer<Object?>>[];
+      onIOS(() {
+        open.add(Completer());
+        return open.last.future;
+      });
+      final first = service.pickDirectory();
+      expect(await service.pickDirectory(), (path: null, warning: null));
+      expect(open, hasLength(1));
+
+      // The first may have got lost behind another window.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final second = service.pickDirectory();
+      await Future<void>.delayed(Duration.zero);
+      expect(open, hasLength(2));
+      for (final picker in open) {
+        picker.complete({'path': tmp.path, 'bookmark': 'B'});
+      }
+      expect(await first, (path: tmp.path, warning: null));
+      expect(await second, (path: tmp.path, warning: null));
     });
 
     test('says so when the picker does not open', () async {
