@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 import 'services/desktop_window.dart';
 import 'services/folder_access_service.dart';
 import 'services/prefs_service.dart';
+import 'services/stay_awake.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 
@@ -56,11 +57,12 @@ Future<void> main() async {
   ));
 }
 
-class PhotoSorterApp extends StatelessWidget {
+class PhotoSorterApp extends ConsumerWidget {
   const PhotoSorterApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(stayAwakeProvider);
     return MaterialApp(
       title: 'Photo Sorter',
       theme: buildAppTheme(),

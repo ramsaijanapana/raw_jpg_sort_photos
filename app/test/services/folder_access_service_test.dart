@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:photo_sorter/services/folder_access_service.dart';
 import 'package:photo_sorter/services/prefs_service.dart';
 
+import '../core/file_helpers.dart';
+
 void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
@@ -171,7 +173,7 @@ void main() {
     test('a folder that is reached through a link keeps its name', () async {
       final path = p.join(tmp.path, 'Current shoot');
       final target = folder('Iceland');
-      Link(path).createSync(target);
+      if (linkOrSkip(path, target) == null) return;
       await reviewedEarlier(path, bookmark: 'old');
       native((_, _) => {'path': target, 'bookmark': 'new'});
 
@@ -276,6 +278,43 @@ void main() {
       native((_, _) => {'path': path});
       await access.restoreAll();
       expect(prefs.lastCullDirIfExists, path);
+    });
+  });
+
+  group('On Windows', () {
+    /// Everything that was started, and where.
+    late List<String> started;
+    late bool canStart;
+    late FolderAccessService access;
+
+    setUp(() {
+      started = [];
+      canStart = true;
+      access = FolderAccessService(
+        prefs,
+        isMacOS: false,
+        isIOS: false,
+        isWindows: true,
+        start: (program, arguments, {workingDirectory, mode = .normal}) async {
+          if (!canStart) throw ProcessException(program, arguments);
+          started.add('$program $arguments in $workingDirectory, $mode');
+        },
+      );
+    });
+
+    test('folders are shown in Explorer, whatever they are called', () async {
+      expect(access.canReveal, isTrue);
+      expect(access.fileManagerName, 'Explorer');
+
+      const path = r'D:\Photos\2024-05-01,Iceland /e,C:\ =';
+      expect(await access.reveal(path), isTrue);
+      // Explorer never has to read the path, only to be in it.
+      expect(started, ['explorer.exe [.] in $path, detached']);
+    });
+
+    test('a folder that is gone is not said to be shown', () async {
+      canStart = false;
+      expect(await access.reveal(r'E:\gone'), isFalse);
     });
   });
 

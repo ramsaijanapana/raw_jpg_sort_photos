@@ -15,6 +15,14 @@ import UIKit
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "FolderAccess") {
       FolderAccess.register(with: registrar)
     }
+    // The iOS side of `stayAwakeProvider` in Dart.
+    FlutterMethodChannel(
+      name: "photo_sorter/stay_awake",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    ).setMethodCallHandler { call, result in
+      UIApplication.shared.isIdleTimerDisabled = call.arguments as? Bool == true
+      result(nil)
+    }
   }
 }
 
@@ -136,7 +144,9 @@ private final class FolderAccess: NSObject, UIDocumentPickerDelegate,
     var isStale = false
     let folder = try URL(
       resolvingBookmarkData: Data(base64Encoded: bookmark) ?? Data(),
-      options: [],
+      // Without these a folder on a server could ask for a password, or keep
+      // the app waiting for a connection, before its first screen is even there.
+      options: [.withoutUI, .withoutMounting],
       relativeTo: nil,
       bookmarkDataIsStale: &isStale)
     guard folder.startAccessingSecurityScopedResource() else {

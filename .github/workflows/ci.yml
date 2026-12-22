@@ -21,7 +21,35 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+      - name: Check the icons of the iPhone app
+        run: dart run scripts/verify_ios_assets.dart
       - run: flutter test
+
+  # Every system has its own rules for files, and this app moves photos.
+  test-files:
+    name: Test files on ${{ matrix.name }}
+    needs: analyze-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.2
+          cache: true
+      - run: flutter pub get
+      - run: flutter test test/core test/services
 
   build:
     name: Build ${{ matrix.target }}
@@ -67,11 +95,6 @@ jobs:
           cache: true
 
       - run: flutter pub get
-
-      # Every system has its own rules for files, and this app moves photos.
-      - name: Test how files are handled here
-        if: matrix.target == 'windows' || matrix.target == 'macos'
-        run: flutter test test/core test/services
 
       - name: Build
         shell: bash

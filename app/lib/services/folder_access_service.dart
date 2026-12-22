@@ -7,6 +7,14 @@ import 'package:path/path.dart' as p;
 
 import 'prefs_service.dart';
 
+/// Starts a program, as [Process.start] does.
+typedef StartProgram = Future<void> Function(
+  String program,
+  List<String> arguments, {
+  String? workingDirectory,
+  ProcessStartMode mode,
+});
+
 /// Keeps access to the folders a person picked, and shows folders in the
 /// system file manager.
 ///
@@ -15,9 +23,15 @@ import 'prefs_service.dart';
 /// this class saves and hands back in the next run. Every other platform needs
 /// nothing, so there these calls do nothing.
 class FolderAccessService {
-  FolderAccessService(this._prefs, {bool? isMacOS, bool? isIOS})
-      : _isMacOS = isMacOS ?? (!kIsWeb && Platform.isMacOS),
-        _isIOS = isIOS ?? (!kIsWeb && Platform.isIOS);
+  FolderAccessService(
+    this._prefs, {
+    bool? isMacOS,
+    bool? isIOS,
+    bool? isWindows,
+    this._start = Process.start,
+  })  : _isMacOS = isMacOS ?? (!kIsWeb && Platform.isMacOS),
+        _isIOS = isIOS ?? (!kIsWeb && Platform.isIOS),
+        _isWindows = isWindows ?? (!kIsWeb && Platform.isWindows);
 
   /// Answered by MainFlutterWindow.swift and AppDelegate.swift.
   static const channel = MethodChannel('photo_sorter/folder_access');
@@ -25,6 +39,8 @@ class FolderAccessService {
   final PrefsService _prefs;
   final bool _isMacOS;
   final bool _isIOS;
+  final bool _isWindows;
+  final StartProgram _start;
 
   /// Whether folders have to be picked with [pickFolder] on this platform.
   bool get hasPicker => _isIOS;
@@ -113,26 +129,35 @@ class FolderAccessService {
 
   /// Whether this platform has a file manager to show folders in.
   bool get canReveal =>
-      _isMacOS || (!kIsWeb && (Platform.isWindows || Platform.isLinux));
+      _isMacOS || _isWindows || (!kIsWeb && Platform.isLinux);
 
   /// What the system calls that file manager, for button labels.
   String get fileManagerName {
     if (_isMacOS) return 'Finder';
-    if (!kIsWeb && Platform.isWindows) return 'Explorer';
+    if (_isWindows) return 'Explorer';
     return 'file manager';
   }
 
   /// Opens [path] in the system file manager. Returns false if that failed.
   Future<bool> reveal(String path) async {
     if (_isMacOS) return await _ask<bool>('reveal', path) ?? false;
+    // It has to stay open when the app quits.
+    const mode = ProcessStartMode.detached;
     try {
-      if (Platform.isWindows) {
-        // Explorer exits with 1 even when it worked.
-        await _start('explorer.exe', path);
+      if (_isWindows) {
+        // Explorer would take a comma in the path for the end of it, so it is
+        // asked to show the folder that it starts in. It exits with 1 even
+        // when it worked.
+        await _start(
+          'explorer.exe',
+          const ['.'],
+          workingDirectory: path,
+          mode: mode,
+        );
         return true;
       }
       if (Platform.isLinux) {
-        await _start('xdg-open', path);
+        await _start('xdg-open', [path], mode: mode);
         return true;
       }
     } catch (e) {
@@ -140,10 +165,6 @@ class FolderAccessService {
     }
     return false;
   }
-
-  /// Detached, so that the file manager stays open when the app quits.
-  static Future<void> _start(String program, String path) =>
-      Process.start(program, [path], mode: ProcessStartMode.detached);
 }
 
 final folderAccessProvider = Provider<FolderAccessService>(
