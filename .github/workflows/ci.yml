@@ -68,6 +68,11 @@ jobs:
 
       - run: flutter pub get
 
+      # Every system has its own rules for files, and this app moves photos.
+      - name: Test how files are handled here
+        if: matrix.target == 'windows' || matrix.target == 'macos'
+        run: flutter test test/core test/services
+
       - name: Build
         shell: bash
         run: |
