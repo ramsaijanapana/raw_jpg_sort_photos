@@ -41,11 +41,13 @@ class ContactSheetState extends ConsumerState<ContactSheet> {
       cullControllerProvider.select((s) => s.index),
       (_, _) => _reveal(),
     );
-    // The sheet is laid out anew with the next frame.
     ref.listenManual(
-      visiblePhotosProvider,
+      cullControllerProvider.select((s) => s.filter),
       (_, _) => _revealAfterLayout(),
     );
+    ref.listenManual(visiblePhotosProvider, (before, _) {
+      if (before != null && _selectionInSight(before)) _revealAfterLayout();
+    });
   }
 
   @override
@@ -81,6 +83,17 @@ class ContactSheetState extends ConsumerState<ContactSheet> {
   double _topOf(int position) =>
       _gap + position ~/ _columns * (_rowHeight + _gap);
 
+  /// Whether any of the current photo can be seen. A sheet that was scrolled
+  /// away from it stays where it is, whatever happens to its photos and size.
+  bool _selectionInSight(List<int> photos) {
+    final controller = _controller;
+    if (controller == null || !controller.hasClients) return false;
+    final top = _topOf(_position(photos));
+    return top + _rowHeight > controller.offset &&
+        top < controller.offset + _viewport.height;
+  }
+
+  /// The sheet is laid out anew with the next frame.
   void _revealAfterLayout() =>
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
 
@@ -113,13 +126,20 @@ class ContactSheetState extends ConsumerState<ContactSheet> {
 
   void _layOut(Size viewport) {
     if (viewport == _viewport) return;
+    final photos = ref.read(visiblePhotosProvider);
+    final follow = _selectionInSight(photos);
+    final firstSeen = _controller == null
+        ? 0
+        : ((_controller!.offset - _gap) / (_rowHeight + _gap)).round() *
+            _columns;
+    final grid = (_columns, _rowHeight);
+
     _viewport = viewport;
     final width = viewport.width - _gap;
     _columns = math.max(2, width ~/ (widget.compact ? 118 : 200));
     final frame = width / _columns - _gap;
     _rowHeight = (frame * 0.75 + _captionHeight(context)).ceilToDouble();
     if (_controller == null) {
-      final photos = ref.read(visiblePhotosProvider);
       final middle = _topOf(_position(photos)) + _rowHeight / 2;
       final rows = (photos.length / _columns).ceil();
       final length = _gap + rows * (_rowHeight + _gap);
@@ -127,8 +147,15 @@ class ContactSheetState extends ConsumerState<ContactSheet> {
         initialScrollOffset: (middle - viewport.height / 2)
             .clamp(0.0, math.max(0.0, length - viewport.height)),
       );
-    } else {
+    } else if (follow) {
       _revealAfterLayout();
+    } else if ((_columns, _rowHeight) != grid) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final position = _controller!.position;
+        position.jumpTo(
+          math.min(_topOf(firstSeen) - _gap, position.maxScrollExtent),
+        );
+      });
     }
   }
 
