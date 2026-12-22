@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -239,6 +240,59 @@ void main() {
           await sort().undo();
         }
       }
+    });
+
+    test('an answer from before the sort leaves its report and Undo alone',
+        () async {
+      takePairs(2);
+      await choose();
+      for (final answer in [
+        () => folderWindow().choose(tempFolder().path),
+        () => folderWindow().refuse('Not that one.'),
+      ]) {
+        for (final pick in [sort().pickInput, sort().pickOutput]) {
+          var picking = pick();
+          await sort().start();
+          answer();
+          await picking;
+          expect(now().phase, SortPhase.done);
+          expect(now().inputPath, shoot.path);
+          expect(now().outputPath, isNull);
+          expect(now().notice, isNull);
+          expect(now().result!.canUndo, isTrue);
+
+          // What could not be put back has to be seen as well.
+          picking = pick();
+          await sort().undo();
+          answer();
+          await picking;
+          expect(now().phase, SortPhase.undone);
+          expect(now().inputPath, shoot.path);
+          expect(now().outputPath, isNull);
+          expect(now().notice, isNull);
+        }
+      }
+    });
+
+    test('so does a dropped folder on a drive that is slow to answer',
+        () async {
+      takePairs(1);
+      await choose();
+      final other = tempFolder();
+      final answer = Completer<FileSystemEntityType>();
+      final dropping = IOOverrides.runZoned(
+        () => sort().dropInput(other.path),
+        fseGetType: (_, _) => answer.future,
+      );
+      await sort().start();
+      answer.complete(FileSystemEntityType.directory);
+      await dropping;
+      expect(now().phase, SortPhase.done);
+      expect(now().inputPath, shoot.path);
+      expect(now().result!.canUndo, isTrue);
+
+      await sort().dropInput(other.path);
+      expect(now().inputPath, other.path);
     });
   });
 
