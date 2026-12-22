@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,12 +7,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/services/folder_access_service.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
 import 'package:photo_sorter/ui/theme.dart';
 
 import 'sort_support.dart';
+
+/// Folders on drives that take their time.
+class _SlowAccess extends FolderAccessService {
+  _SlowAccess(super.prefs);
+
+  /// By their path, what the folders wait for before they can be read.
+  final waiting = <String, Completer<void>>{};
+
+  @override
+  Future<void> restore(String path) async => waiting[path]?.future;
+}
 
 /// The way through the app with real files. Only the system's window for
 /// choosing a folder is stood in for.
@@ -132,6 +145,102 @@ void main() {
     await waitFor(tester, () => inFront() == ShellTab.review);
     expect(review().loading, isFalse);
     expect(review().index, 1);
+  });
+
+  group('“Review these photos” while Review is busy', () {
+    late Directory shoot;
+    late Directory other;
+    late _SlowAccess access;
+    late ProviderContainer container;
+
+    CullState review() => container.read(cullControllerProvider);
+    CullController cull() => container.read(cullControllerProvider.notifier);
+
+    /// Sorts a folder that is open in Review, where the second photo is on the
+    /// screen after a decision about the first. [meanwhile] happens before the
+    /// sort is over.
+    Future<void> sort(WidgetTester tester, void Function() meanwhile) async {
+      shoot = makeShoot();
+      other = makeShoot();
+      container = await pumpApp(
+        tester,
+        folders: [shoot.path],
+        access: (prefs) => access = _SlowAccess(prefs),
+      );
+      await tap(tester, container, 'Choose folder', isCounted);
+      await tester.runAsync(() async {
+        await cull().openFolder(shoot.path);
+        cull().keep();
+        await Future<void>.delayed(advanceDelay * 2);
+      });
+      expect(review().index, 1);
+      meanwhile();
+      await tap(tester, container, 'Move 3 files', isOver);
+    }
+
+    /// Lets what waits for [folder] go on.
+    Future<void> answer(WidgetTester tester, Directory folder) async {
+      access.waiting.remove(folder.path)!.complete();
+      await waitFor(tester, () => !review().loading);
+      await tester.pump();
+    }
+
+    void expectTheSortedPhotos() {
+      expect(container.read(shellTabProvider), ShellTab.review);
+      expect(review().dir!.path, shoot.path);
+      expect(review().loading, isFalse);
+      expect(
+        p.split(review().currentPair!.primary.path),
+        contains(anyOf('RAW', 'JPG')),
+      );
+    }
+
+    testWidgets('leaves it to catch up with the sort', (tester) async {
+      await sort(
+        tester,
+        () => access.waiting[shoot.path] = Completer(),
+      );
+      await waitFor(tester, () => review().loading);
+      await tester.tap(find.text('Review these photos'));
+      expect(container.read(shellTabProvider), ShellTab.review);
+      await tester.pump(const Duration(milliseconds: 100));
+      await answer(tester, shoot);
+      expectTheSortedPhotos();
+      // Reading the folder anew would have lost where the photos went.
+      expect(review().index, 1);
+      expect(review().canUndo, isTrue);
+      expect(review().keptCount, 1);
+    });
+
+    testWidgets('comes before a folder that Review is still reading',
+        (tester) async {
+      await sort(tester, () {});
+      access.waiting[other.path] = Completer();
+      unawaited(cull().openFolder(other.path));
+      await tester.pump();
+      expect(review().loading, isTrue);
+
+      await tester.tap(find.text('Review these photos'));
+      await waitFor(tester, () => !review().loading);
+      expectTheSortedPhotos();
+      await answer(tester, other);
+      expectTheSortedPhotos();
+    });
+
+    testWidgets('waits no longer for that one than for any drive',
+        (tester) async {
+      await sort(tester, () {
+        access.waiting[other.path] = Completer();
+        unawaited(cull().openFolder(other.path));
+      });
+      expect(review().loading, isTrue);
+      await tester.tap(find.text('Review these photos'));
+      await tester.pump(const Duration(seconds: 3));
+      await waitFor(tester, () => !review().loading);
+      expectTheSortedPhotos();
+      await answer(tester, other);
+      expectTheSortedPhotos();
+    });
   });
 
   testWidgets('photos copied to another folder stay where they were too',
