@@ -1,21 +1,62 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../state/cull_controller.dart';
 import '../state/shell_controller.dart';
+import '../state/sort_controller.dart';
+import 'close_guard.dart';
 import 'review/review_screen.dart';
 import 'sort/sort_screen.dart';
 import 'theme.dart';
 
 /// Holds the two screens and the ways between them: a rail or a bar, two
 /// shortcuts, and Android's back.
-class AppShell extends ConsumerWidget {
+class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends ConsumerState<AppShell> {
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    // On a computer, that is when the window gets the focus back.
+    _lifecycle = AppLifecycleListener(onResume: _onReturn);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  /// People leave the window to copy photos into a folder, to make room on a
+  /// drive or to connect it again.
+  void _onReturn() {
+    _updatePlan();
+    unawaited(ref.read(cullControllerProvider.notifier).finishSaving());
+  }
+
+  void _updatePlan() {
+    final isInView = ref.read(shellTabProvider) == ShellTab.sort &&
+        ref.read(sortControllerProvider).plan != null;
+    if (isInView) {
+      unawaited(ref.read(sortControllerProvider.notifier).refresh());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final tab = ref.watch(shellTabProvider);
+    ref.listen(shellTabProvider, (_, _) => _updatePlan());
     void show(ShellTab tab) => ref.read(shellTabProvider.notifier).show(tab);
 
     return PopScope(
@@ -24,13 +65,15 @@ class AppShell extends ConsumerWidget {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) show(ShellTab.sort);
       },
-      child: CallbackShortcuts(
-        bindings: {
-          for (final MapEntry(key: tab, value: destination)
-              in _destinations.entries)
-            destination.shortcut: () => show(tab),
-        },
-        child: _ShellLayout(tab: tab, onSelected: show),
+      child: CloseGuard(
+        child: CallbackShortcuts(
+          bindings: {
+            for (final MapEntry(key: tab, value: destination)
+                in _destinations.entries)
+              destination.shortcut: () => show(tab),
+          },
+          child: _ShellLayout(tab: tab, onSelected: show),
+        ),
       ),
     );
   }

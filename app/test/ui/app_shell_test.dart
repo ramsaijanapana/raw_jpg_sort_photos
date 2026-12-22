@@ -8,13 +8,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
+import 'package:photo_sorter/state/export_controller.dart';
 import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
 import 'package:photo_sorter/ui/review/review_screen.dart';
 import 'package:photo_sorter/ui/sort/sort_screen.dart';
 
 import 'sort_support.dart';
+
+class _EndlessExport extends ExportController {
+  @override
+  Future<void> run({
+    required String destination,
+    required bool includeJpgs,
+    required bool includeSidecars,
+  }) async =>
+      state = const ExportUiState(phase: ExportPhase.running);
+}
 
 void main() {
   setUpAll(loadAppFonts);
@@ -161,28 +173,119 @@ void main() {
     }
   });
 
-  testWidgets('only the screen in front is active and takes drops',
+  testWidgets('a dropped folder goes to the screen in front, and no other',
       (tester) async {
-    final here = Directory.systemTemp.createTempSync('dropped_');
-    addTearDown(() => here.deleteSync(recursive: true));
-    final container = await pumpApp(tester, sort: const SortUiState());
-    (bool, bool) active() => (
-          tester
-              .widget<SortScreen>(find.byType(SortScreen, skipOffstage: false))
-              .active,
-          tester
-              .widget<ReviewScreen>(
-                find.byType(ReviewScreen, skipOffstage: false),
-              )
-              .active,
+    final folders = [
+      for (final name in ['first_', 'second_'])
+        Directory.systemTemp.createTempSync(name),
+    ];
+    for (final folder in folders) {
+      addTearDown(() => folder.deleteSync(recursive: true));
+      File(p.join(folder.path, 'IMG_1.JPG')).createSync();
+    }
+    final [first, second] = [for (final folder in folders) folder.path];
+    final container = await pumpApp(tester);
+    (String?, String?) taken() => (
+          container.read(sortControllerProvider).inputPath,
+          container.read(cullControllerProvider).dir?.path,
         );
-    expect(active(), (true, false));
 
+    await dropPath(tester, first, const Offset(600, 400));
+    await waitFor(tester, () => taken().$1 != null);
+    expect(taken(), (first, null));
     container.read(shellTabProvider.notifier).show(ShellTab.review);
-    await tester.pump();
-    expect(active(), (false, true));
-    await dropPath(tester, here.path, const Offset(600, 300));
-    expect(fakeSortOf(container).asked, isEmpty);
+    await tester.pump(const Duration(milliseconds: 300));
+    await dropPath(tester, second, const Offset(600, 400));
+    await waitFor(tester, () => taken().$2 != null);
+    expect(taken(), (first, second));
+  });
+
+  group('whoever comes back to the window', () {
+    void leaveAndReturn(WidgetTester tester) => tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    testWidgets('sees what is in the folder by now', (tester) async {
+      final container =
+          await pumpApp(tester, sort: situations['ready to move']);
+      final asked = fakeSortOf(container).asked;
+      leaveAndReturn(tester);
+      expect(asked, ['refresh']);
+
+      // Behind Review nobody sees it, but everyone does who goes there.
+      container.read(shellTabProvider.notifier).show(ShellTab.review);
+      await tester.pump();
+      leaveAndReturn(tester);
+      expect(asked, ['refresh']);
+      container.read(shellTabProvider.notifier).show(ShellTab.sort);
+      await tester.pump();
+      expect(asked, ['refresh', 'refresh']);
+    });
+
+    testWidgets('sees no plan where there was none', (tester) async {
+      final container = await pumpApp(tester, sort: const SortUiState());
+      leaveAndReturn(tester);
+      fakeSortOf(container).show(situations['unreadable']!);
+      leaveAndReturn(tester);
+      expect(fakeSortOf(container).asked, isEmpty);
+    });
+
+    testWidgets('has the decisions saved that could not be before',
+        (tester) async {
+      final folder = Directory.systemTemp.createTempSync('unsaved_');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      File(p.join(folder.path, 'IMG_1.JPG')).createSync();
+      final container = await pumpApp(tester);
+      await tester.runAsync(() async {
+        final cull = container.read(cullControllerProvider.notifier);
+        await cull.openFolder(folder.path);
+        final obstacle =
+            Directory(p.join(folder.path, 'cull_session.json'))..createSync();
+        await cull.setFlagAt(0, CullFlag.keep);
+        obstacle.deleteSync();
+      });
+      bool isInDanger() => container.read(cullControllerProvider).saveFailed;
+      expect(isInDanger(), isTrue);
+      leaveAndReturn(tester);
+      await waitFor(tester, () => !isInDanger());
+    });
+  });
+
+  testWidgets('nobody gets to Sort while kept photos are being exported',
+      (tester) async {
+    final folder = Directory.systemTemp.createTempSync('exported_');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    File(p.join(folder.path, 'IMG_1.JPG')).createSync();
+    File(p.join(folder.path, 'cull_session.json'))
+        .writeAsStringSync('{"IMG_1":"keep"}');
+    final container = await pumpApp(
+      tester,
+      folders: ['/photos/Selects'],
+      overrides: [exportControllerProvider.overrideWith(_EndlessExport.new)],
+    );
+    container.read(shellTabProvider.notifier).show(ShellTab.review);
+    await tester.runAsync(
+      () => container
+          .read(cullControllerProvider.notifier)
+          .openFolder(folder.path),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.textContaining('Export '));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Choose a folder and export'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      container.read(exportControllerProvider).phase,
+      ExportPhase.running,
+    );
+
+    // A sort could move the photos away before they are copied.
+    await press(tester, LogicalKeyboardKey.digit1);
+    await tester.tap(find.text('Sort'), warnIfMissed: false);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(inFront(container), ShellTab.review);
+    expect(find.byType(AlertDialog), findsOneWidget);
   });
 
   testWidgets('nothing moves on a hidden screen', (tester) async {
