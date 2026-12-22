@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:photo_sorter/core/exif_reader.dart';
 import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
+import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/ui/review/stage.dart';
 import 'package:photo_sorter/ui/review/stage_images.dart';
 import 'package:photo_sorter/ui/review/stage_zoom.dart';
@@ -484,6 +485,124 @@ void main() {
       await tester.pump();
       expect(_zoom(tester).percent, 100);
     });
+  });
+
+  group('photos in full size are given back', () {
+    late ReviewTester review;
+    late StageImages images;
+
+    /// The numbers of the photos that are held in full size.
+    Set<int> inFull() => {
+          for (final (i, photo) in review.state.pairs.indexed)
+            if (images.photo(photo.jpg!.path).value.full != null) i + 1,
+        };
+
+    /// Holds the zoom, so that the next photos are decoded in full as well.
+    Future<void> zoomIn(WidgetTester tester) async {
+      review = await ReviewTester.pump(
+        tester,
+        inApp: true,
+        folder: makeShoot(5),
+        previews: (_) => preview,
+      );
+      images = tester.widget<Stage>(find.byType(Stage)).images;
+      await review.press(LogicalKeyboardKey.space);
+      await review.press(LogicalKeyboardKey.keyL);
+      await _ready(review, [1, 2, 3], full: true);
+    }
+
+    Future<void> leaveAndComeBack(
+      WidgetTester tester, {
+      required void Function() leave,
+      required void Function() comeBack,
+    }) async {
+      await zoomIn(tester);
+      final before = [
+        for (final photo in review.state.pairs.take(3))
+          images.photo(photo.jpg!.path).value.full!,
+      ];
+      leave();
+      await review.settle();
+      expect(inFull(), isEmpty);
+      expect(before.every((image) => image.debugDisposed), isTrue);
+      await review.catchUp();
+      expect(inFull(), isEmpty, reason: 'nobody can see them');
+
+      comeBack();
+      await review.settle();
+      expect(_decodedWidth(tester), greaterThan(256), reason: 'at once');
+      await _ready(review, [1, 2, 3], full: true);
+      expect(_decodedWidth(tester), 3000);
+    }
+
+    testWidgets('on the contact sheet', (tester) async {
+      await leaveAndComeBack(
+        tester,
+        leave: () => review.controller.setLayout(ReviewLayout.sheet),
+        comeBack: () => review.controller.setLayout(ReviewLayout.single),
+      );
+    });
+
+    testWidgets('on the Sort screen', (tester) async {
+      ShellController tabs() =>
+          review.container.read(shellTabProvider.notifier);
+      await leaveAndComeBack(
+        tester,
+        leave: () => tabs().show(ShellTab.sort),
+        comeBack: () => tabs().show(ShellTab.review),
+      );
+    });
+
+    testWidgets('when the system asks for memory', (tester) async {
+      await zoomIn(tester);
+      final repository = review.container.read(previewRepositoryProvider);
+      final path = review.state.pairs.first.jpg!.path;
+      await tester.runAsync(() => repository.load(path));
+      expect(repository.peek(path), isNotNull);
+
+      tester.binding.handleMemoryPressure();
+      await review.catchUp();
+      expect(inFull(), {1}, reason: 'it is on the screen');
+      expect(_decodedWidth(tester), 3000);
+      expect(repository.peek(path), isNull);
+      for (final number in [2, 3]) {
+        final photo = review.state.pairs[number - 1].jpg!.path;
+        expect(images.photo(photo).value.sharp, isFalse);
+      }
+
+      // Needed again.
+      await review.press(LogicalKeyboardKey.arrowRight);
+      await _ready(review, [2, 3, 4], full: true);
+      expect(_decodedWidth(tester), 3000);
+
+      // In sight is only the small version now.
+      await review.press(LogicalKeyboardKey.space);
+      tester.binding.handleMemoryPressure();
+      await review.catchUp();
+      expect(inFull(), isEmpty);
+      expect(_decodedWidth(tester), inExclusiveRange(256, 3000));
+    });
+  });
+
+  testWidgets('a photo that was loading as the screen was left is there later',
+      (tester) async {
+    final read = Completer<PreviewData?>();
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(1),
+      previews: (_) => read.future,
+    );
+    final tabs = review.container.read(shellTabProvider.notifier)
+      ..show(ShellTab.sort);
+    await review.settle();
+    read.complete(preview);
+    await review.catchUp();
+    tabs.show(ShellTab.review);
+    await review.settle();
+    await _ready(review, [1]);
+    expect(_decodedWidth(tester), greaterThan(256));
+    expect(_zoom(tester).percent, isNotNull, reason: 'it knows the size');
   });
 
   group('swiping', () {

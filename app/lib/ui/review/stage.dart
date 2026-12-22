@@ -36,7 +36,8 @@ class Stage extends ConsumerStatefulWidget {
   ConsumerState<Stage> createState() => StageState();
 }
 
-class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
+class StageState extends ConsumerState<Stage>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _zoomMotion;
   Matrix4Tween? _zoomPath;
 
@@ -64,6 +65,8 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
         _ZoomStatus(zoom: widget.zoom, compact: widget.compact),
       ];
 
+  /// Whether another screen is in front of the stage.
+  bool _covered = false;
   Size _viewport = Size.zero;
   double _pixelRatio = 1;
   Timer? _resizing;
@@ -81,6 +84,7 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _zoomMotion = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 150),
@@ -105,9 +109,26 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Animations are off on a screen that nobody can see.
+    final covered = !TickerMode.valuesOf(context).enabled;
+    if (covered == _covered) return;
+    _covered = covered;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _covered ? _rest() : _load();
+    });
+  }
+
+  @override
+  void didHaveMemoryPressure() =>
+      ref.read(previewRepositoryProvider).releaseMemory();
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.zoom.removeListener(_onZoom);
-    _shownPhoto?.removeListener(_showSize);
+    _rest();
     _resizing?.cancel();
     _zoomMotion.dispose();
     _swipe.dispose();
@@ -148,7 +169,7 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   void _load() {
     final state = ref.read(cullControllerProvider);
     final photo = state.currentPair;
-    if (photo == null || _viewport.isEmpty) return;
+    if (photo == null || _viewport.isEmpty || _covered) return;
 
     final path = previewPathFor(photo, state.source);
     final next = likelyNext(state);
@@ -186,6 +207,13 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
     for (final path in wanted) {
       _exposures[path] ??= ref.listenManual(exifProvider(path), (_, _) {});
     }
+  }
+
+  /// Gives back what is only needed while the photo is in sight.
+  void _rest() {
+    _shownPhoto?.removeListener(_showSize);
+    _shown = _shownPhoto = null;
+    widget.images.rest();
   }
 
   /// Reads the photo on the stage once more.

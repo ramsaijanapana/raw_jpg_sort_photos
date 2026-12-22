@@ -243,4 +243,22 @@ void main() {
     expect(images.photo('b').value.full, isNull);
     expect(images.photo('b').value.sharp, isTrue);
   });
+
+  test('gives memory back in the background without waiting for a frame',
+      () async {
+    want(['a', 'b'], full: true);
+    await finishReading('a');
+    await finishReading('b');
+    final next = images.photo('b').value;
+
+    final binding = TestWidgetsFlutterBinding.instance
+      ..handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    addTearDown(
+      () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+    );
+    binding.handleMemoryPressure();
+    expect(next.fitted!.debugDisposed, isTrue);
+    expect(next.full!.debugDisposed, isTrue);
+    expect(images.photo('a').value.full!.debugDisposed, isFalse);
+  });
 }

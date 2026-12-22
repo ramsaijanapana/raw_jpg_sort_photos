@@ -215,6 +215,10 @@ class PreviewRepository {
     }
   }
 
+  /// Gives back the memory that the remembered previews take up. They are read
+  /// again when they are needed.
+  void releaseMemory() => _cache = _emptyCache();
+
   /// Forgets everything. Called when another folder is opened, because a
   /// different card can hold different photos under the very same paths.
   void clear() {

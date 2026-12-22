@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:ui' as ui;
-import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/preview_cache.dart';
@@ -60,9 +59,11 @@ typedef PreviewListener = ProviderSubscription<AsyncValue<PreviewData?>>
 ///
 /// Kept out of Flutter's image cache on purpose. A single photo at full size
 /// fills that cache and would push every thumbnail out of it.
-class StageImages {
+class StageImages with WidgetsBindingObserver {
   StageImages(this._listen, {int? seenBudget})
-      : _seenBudget = seenBudget ?? _defaultSeenBudget;
+      : _seenBudget = seenBudget ?? _defaultSeenBudget {
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   final PreviewListener _listen;
 
@@ -104,6 +105,25 @@ class StageImages {
     _loadNext();
   }
 
+  /// Sets all photos aside while nobody can see the stage.
+  void rest() => update(const [], stage: _stage);
+
+  /// Gives back all that is not on the screen. The next [update] loads again
+  /// what is needed by then.
+  @override
+  void didHaveMemoryPressure() {
+    final shown = _wanted.firstOrNull;
+    _wanted = [?shown];
+    for (final path in _slots.keys.toList()) {
+      if (path != shown?.path) _slots.remove(path)!.release();
+    }
+    final slot = _slots[shown?.path];
+    if (slot != null && slot.photo.value.fitted != null && !shown!.full) {
+      slot.releaseFull();
+    }
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   /// Reduces all photos but the [needed] ones to what it takes to show them
   /// again at once, and lets go of the oldest when they still take up too much.
   void _setAside(Set<String> needed) {
@@ -127,6 +147,7 @@ class StageImages {
   }
 
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
     for (final slot in _slots.values) {
       slot.release();
@@ -322,13 +343,17 @@ class _Slot {
     // A read in progress is seen through, so that it counts as one of the
     // loads until it really is over.
     if (!busy) subscription?.close();
-    _disposeAfterFrame(photo.value.fitted);
-    _disposeAfterFrame(photo.value.full);
+    final StagePhoto(:fitted, :full) = photo.value;
+    photo.value = const StagePhoto();
+    _disposeAfterFrame(fitted);
+    _disposeAfterFrame(full);
   }
 
-  /// Widgets may hold on to an image until they build again.
+  /// Widgets may hold on to an image until they build again. In the background
+  /// that can take hours, and there the memory is needed most.
   static void _disposeAfterFrame(ui.Image? image) {
     if (image == null) return;
-    SchedulerBinding.instance.addPostFrameCallback((_) => image.dispose());
+    if (!WidgetsBinding.instance.framesEnabled) return image.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) => image.dispose());
   }
 }

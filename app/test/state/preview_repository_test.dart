@@ -200,6 +200,20 @@ void main() {
       expect(sizeOf(await repository.load(path)), (1616, 1080));
     });
 
+    test('gives back memory without disturbing anybody', () async {
+      final (known, other) =
+          (write('a.jpg', jpeg(full)), write('b.jpg', jpeg(full)));
+      final before = await repository.load(known);
+      final running = repository.load(other);
+      repository.releaseMemory();
+      expect(repository.peek(known), isNull);
+      expect(repository.load(other), same(running));
+      expect(sizeOf(await running), (6000, 4000));
+      final after = await repository.load(known);
+      expect(after, isNot(same(before)));
+      expect(after!.bytes, before!.bytes);
+    });
+
     test('keeps nothing of a load that was cleared while it ran', () async {
       final path = write('a.jpg', jpeg(full));
       final before = repository.load(path);
