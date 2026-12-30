@@ -1,5 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
+#include <memory>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -25,6 +29,22 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  // The Windows side of stayAwakeProvider in Dart. The display may go dark.
+  // Windows ties the request to the thread that makes it. Calls from Dart
+  // always arrive on this one.
+  flutter::MethodChannel<> stay_awake(
+      flutter_controller_->engine()->messenger(), "photo_sorter/stay_awake",
+      &flutter::StandardMethodCodec::GetInstance());
+  stay_awake.SetMethodCallHandler(
+      [](const flutter::MethodCall<>& call,
+         std::unique_ptr<flutter::MethodResult<>> result) {
+        const bool* on = std::get_if<bool>(call.arguments());
+        ::SetThreadExecutionState(on && *on ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+                                            : ES_CONTINUOUS);
+        result->Success();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

@@ -21,7 +21,37 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+      - name: Check the icons of the iPhone app
+        run: dart run scripts/verify_ios_assets.dart
       - run: flutter test
+
+  # Every system has its own rules for files, and this app moves photos.
+  test-files:
+    name: Test files on ${{ matrix.name }}
+    needs: analyze-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.2
+          cache: true
+      - run: flutter pub get
+      # More of the random stories than usual, because some mistakes only show
+      # when two things happen to meet.
+      - run: flutter test --dart-define=stories=300 test/core test/services
 
   build:
     name: Build ${{ matrix.target }}
@@ -90,7 +120,7 @@ jobs:
             windows)
               cp -r build/windows/x64/runner/Release ../dist/photo_sorter-windows-x64 ;;
             macos)
-              ditto -c -k --keepParent build/macos/Build/Products/Release/photo_sorter.app ../dist/photo_sorter-macos.zip ;;
+              ditto -c -k --keepParent "build/macos/Build/Products/Release/Photo Sorter.app" ../dist/photo_sorter-macos.zip ;;
           esac
 
       - name: Upload artifact

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AppColors.base, so that nothing changes color when Flutter draws its first frame. -->
+    <color name="window_background">#181B20</color>
+</resources>

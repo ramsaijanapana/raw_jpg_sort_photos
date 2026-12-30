@@ -2,70 +2,71 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'services/desktop_window.dart';
+import 'services/folder_access_service.dart';
 import 'services/prefs_service.dart';
+import 'services/stay_awake.dart';
 import 'ui/app_shell.dart';
+import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  final prefs = await SharedPreferences.getInstance();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(
+      const ['Barlow'],
+      await rootBundle.loadString('assets/fonts/OFL.txt'),
+    );
+  });
 
-  // Initialise window_manager on desktop (but not inside flutter test).
+  final prefs = await PrefsService.open();
+  await FolderAccessService(prefs).restoreAll();
+
+  // Set up the window on desktop (but not inside flutter test).
   final isDesktop = !kIsWeb &&
       (Platform.isLinux || Platform.isMacOS || Platform.isWindows);
   final isTest = Platform.environment['FLUTTER_TEST'] == 'true';
 
+  if (isDesktop) {
+    // Room for the thumbnails of a whole shoot, so that jumping back in it does
+    // not mean to wait for them again. Phones do not have that much memory.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 4000
+      ..maximumSizeBytes = 256 << 20;
+  }
+
   if (isDesktop && !isTest) {
     try {
       await windowManager.ensureInitialized();
-      const options = WindowOptions(
-        minimumSize: Size(720, 600),
-        size: Size(1100, 760),
-        title: 'Photo Sorter',
-      );
-      await windowManager.waitUntilReadyToShow(options, () async {
-        await windowManager.center();
-        await windowManager.show();
-        await windowManager.focus();
-      });
-    } catch (_) {
-      // Ignore window_manager errors so tests and CI don't break.
+      if (!Platform.isMacOS) await DesktopWindow(prefs).open();
+    } catch (e) {
+      // The window then opens the way the runner made it.
+      debugPrint('Could not set up the window: $e');
     }
   }
 
   runApp(ProviderScope(
     overrides: [
-      prefsServiceProvider.overrideWithValue(PrefsService(prefs)),
+      prefsServiceProvider.overrideWithValue(prefs),
     ],
     child: const PhotoSorterApp(),
   ));
 }
 
-class PhotoSorterApp extends StatelessWidget {
+class PhotoSorterApp extends ConsumerWidget {
   const PhotoSorterApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    const seed = Color(0xFF4F8EF7);
-
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(stayAwakeProvider);
     return MaterialApp(
       title: 'Photo Sorter',
-      themeMode: ThemeMode.system,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: seed),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seed,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: buildAppTheme(),
+      debugShowCheckedModeBanner: false,
       home: const AppShell(),
     );
   }

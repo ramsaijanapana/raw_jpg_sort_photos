@@ -96,7 +96,7 @@ void main() {
       // Also wait for the preview provider to load the JPG bytes.
       final s = container.read(cullControllerProvider);
       if (s.currentPair != null) {
-        final key = (stem: s.currentPair!.stem, mode: s.mode);
+        final key = previewPathFor(s.currentPair!, s.source);
         await container.read(previewProvider(key).future);
       }
     });
@@ -176,7 +176,7 @@ void main() {
           .read(cullControllerProvider.notifier)
           .openFolder(tmp.path);
       final s = container.read(cullControllerProvider);
-      final key = (stem: s.currentPair!.stem, mode: s.mode);
+      final key = previewPathFor(s.currentPair!, s.source);
       await container.read(previewProvider(key).future);
     });
     for (var i = 0; i < 5; i++) {
