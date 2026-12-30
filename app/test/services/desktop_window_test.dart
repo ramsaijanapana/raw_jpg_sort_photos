@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -68,6 +71,132 @@ void main() {
       );
     });
   });
+
+  // Flutter on Linux reads behind the end of a picture that is smaller than the
+  // window, see [DesktopWindow.open].
+  group('The first picture fits the window on Linux', () {
+    const screen = {
+      'id': '0',
+      'size': {'width': 1920.0, 'height': 1080.0},
+      'visiblePosition': {'dx': 0.0, 'dy': 0.0},
+      'visibleSize': {'width': 1920.0, 'height': 1040.0},
+    };
+    late List<String> calls;
+    late bool isMaximized;
+
+    /// Opens a window that was left with [saved]. [onCall] does what the system
+    /// does to the window.
+    Future<void> open(
+      WidgetTester tester,
+      Map<String, Object> saved, {
+      required void Function(String method) onCall,
+    }) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(1100, 760);
+      addTearDown(tester.view.reset);
+      calls = [];
+      isMaximized = false;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const windows = MethodChannel('window_manager');
+      const screens = MethodChannel('dev.leanflutter.plugins/screen_retriever');
+      messenger
+        ..setMockMethodCallHandler(screens, (call) async {
+          return switch (call.method) {
+            'getAllDisplays' => {
+                'displays': [screen],
+              },
+            'getCursorScreenPoint' => {'dx': 10.0, 'dy': 10.0},
+            _ => screen,
+          };
+        })
+        ..setMockMethodCallHandler(windows, (call) async {
+          calls.add(call.method);
+          onCall(call.method);
+          return switch (call.method) {
+            'isMaximized' => isMaximized,
+            'isMinimized' => false,
+            _ => null,
+          };
+        });
+      addTearDown(() {
+        messenger
+          ..setMockMethodCallHandler(screens, null)
+          ..setMockMethodCallHandler(windows, null);
+      });
+      SharedPreferences.setMockInitialValues(saved);
+      final prefs = PrefsService(await SharedPreferences.getInstance());
+
+      var isOpen = false;
+      unawaited(DesktopWindow(prefs).open().then((_) => isOpen = true));
+      for (var i = 0; i < 100 && !isOpen; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(isOpen, isTrue);
+    }
+
+    const larger = {
+      'windowFrame': ['20.0', '20.0', '1400.0', '850.0'],
+    };
+
+    testWidgets('when it was left larger', (tester) async {
+      await open(
+        tester,
+        larger,
+        onCall: (method) {
+          if (method == 'show') {
+            tester.view.physicalSize = const Size(1400, 850);
+          }
+        },
+      );
+      expect(calls, containsAllInOrder(['setBounds', 'show']));
+      expect(calls, isNot(contains('maximize')));
+      expect(tester.view.physicalSize, const Size(1400, 850));
+    });
+
+    testWidgets('when it was left maximized', (tester) async {
+      await open(
+        tester,
+        {...larger, 'windowMaximized': true},
+        onCall: (method) {
+          if (method != 'maximize') return;
+          // The window manager gets to it a moment later.
+          Timer(const Duration(milliseconds: 120), () => isMaximized = true);
+          Timer(
+            const Duration(milliseconds: 140),
+            () => tester.view.physicalSize = const Size(1920, 1040),
+          );
+        },
+      );
+      expect(calls, containsAllInOrder(['setBounds', 'show', 'maximize']));
+      expect(tester.view.physicalSize, const Size(1920, 1040));
+    });
+
+    testWidgets('when the window manager gives it another size',
+        (tester) async {
+      await open(
+        tester,
+        {},
+        onCall: (method) {
+          if (method != 'show') return;
+          Timer(
+            const Duration(milliseconds: 30),
+            () => tester.view.physicalSize = const Size(955, 1035),
+          );
+        },
+      );
+      expect(tester.view.physicalSize, const Size(955, 1035));
+    });
+
+    testWidgets('and it opens when it is never maximized', (tester) async {
+      await open(
+        tester,
+        {...larger, 'windowMaximized': true},
+        onCall: (_) {},
+      );
+      expect(calls, contains('maximize'));
+    });
+  }, skip: !Platform.isLinux);
 
   group('While the app runs', () {
     const channel = MethodChannel('window_manager');

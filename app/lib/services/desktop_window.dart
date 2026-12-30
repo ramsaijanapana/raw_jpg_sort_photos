@@ -55,17 +55,45 @@ class DesktopWindow with WindowListener {
     if (Platform.isLinux) {
       // The window manager decides where windows go.
       await windowManager.setSize(frame.size);
+      await _showEmpty();
     } else {
       await windowManager.setBounds(frame);
+      if (_prefs.windowMaximized) {
+        // Only once the window is on the screen. Before that, Windows would
+        // show it at its normal size after all.
+        unawaited(
+          WidgetsBinding.instance.waitUntilFirstFrameRasterized
+              .then((_) => windowManager.maximize()),
+        );
+      }
     }
     windowManager.addListener(this);
-    if (_prefs.windowMaximized) {
-      // Only once the window is on the screen. Before that, Windows would show
-      // it at its normal size after all, and Linux would forget that size.
-      unawaited(
-        WidgetsBinding.instance.waitUntilFirstFrameRasterized
-            .then((_) => windowManager.maximize()),
-      );
+  }
+
+  /// Shows the window while there is nothing in it yet, and waits until the
+  /// window manager is done with its size.
+  ///
+  /// On Linux, the first picture that Flutter draws has to fit the window. If
+  /// the window grows after it, Flutter waits a tenth of a second for the next
+  /// picture and then reads on behind the end of the one it has. On a busy
+  /// computer that crashed the app, when its window had been left larger than
+  /// the runner makes it, or maximized.
+  Future<void> _showEmpty() async {
+    await windowManager.show();
+    final maximized = _prefs.windowMaximized;
+    // Only now that it is on the screen. Before that, Linux would forget the
+    // size it goes back to.
+    if (maximized) await windowManager.maximize();
+
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    var size = view.physicalSize;
+    // Half a second at most: a window manager may do something else instead.
+    for (var i = 0, unchanged = 0; i < 50 && unchanged < 5; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final done = view.physicalSize == size &&
+          (!maximized || await windowManager.isMaximized());
+      unchanged = done ? unchanged + 1 : 0;
+      size = view.physicalSize;
     }
   }
 
