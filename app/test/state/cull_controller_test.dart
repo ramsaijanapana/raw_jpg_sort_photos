@@ -97,8 +97,8 @@ void main() {
       await cull().openFolder(p.join(shoot.path, 'gone'));
       expect(
         now().error,
-        'This folder can’t be opened. It may have been moved, or its drive '
-        'may be disconnected.',
+        '“gone” can’t be opened. It may have been moved, or its drive may be '
+        'disconnected.',
       );
       expect(now().loading, isFalse);
       expect(now().dir!.path, shoot.path);
@@ -561,7 +561,10 @@ void main() {
       cull().goto(2);
       final away = shoot.renameSync('${shoot.path}_away');
       await cull().reload();
-      expect(now().error, startsWith('This folder can’t be opened.'));
+      expect(
+        now().error,
+        startsWith('“${p.basename(shoot.path)}” can’t be opened.'),
+      );
       expect(now().pairs, hasLength(3));
       expect(now().keptCount, 1);
 

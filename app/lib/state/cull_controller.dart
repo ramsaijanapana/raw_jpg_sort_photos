@@ -291,8 +291,8 @@ class CullController extends Notifier<CullState> {
       if (stale()) return;
       state = state.copyWith(
         loading: false,
-        error: 'This folder can’t be opened. It may have been moved, or its '
-            'drive may be disconnected.',
+        error: '“${p.basename(path)}” can’t be opened. It may have been moved, '
+            'or its drive may be disconnected.',
       );
       return;
     }

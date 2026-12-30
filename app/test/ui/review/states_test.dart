@@ -134,8 +134,8 @@ void main() {
   });
 
   group('a folder that can’t be opened', () {
-    const problem = 'This folder can’t be opened. It may have been moved, or '
-        'its drive may be disconnected.';
+    const problem = '“Birds” can’t be opened. It may have been moved, or its '
+        'drive may be disconnected.';
 
     testWidgets('is explained at the start', (tester) async {
       final review = await ReviewTester.pump(tester);

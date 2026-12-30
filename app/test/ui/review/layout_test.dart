@@ -152,8 +152,8 @@ void main() {
         );
         expect(find.textContaining('Resume'), findsOneWidget);
         review.controller.change((s) => s.copyWith(
-              error: 'This folder can’t be opened. It may have been moved, or '
-                  'its drive may be disconnected.',
+              error: '“${p.basename(recent.last.path)}” can’t be opened. It '
+                  'may have been moved, or its drive may be disconnected.',
             ));
         await review.settle();
         await review.open(recent.last);
