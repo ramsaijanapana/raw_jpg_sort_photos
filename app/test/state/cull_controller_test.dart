@@ -308,8 +308,8 @@ void main() {
     test('takes back one decision after the other, going to its photo',
         () async {
       await open(3);
-      await cull().keep();
-      await cull().skip();
+      await cull().setFlagAt(0, CullFlag.keep);
+      await cull().setFlagAt(0, CullFlag.skip);
       await cull().setFlagAt(2, CullFlag.skip);
       expect(savedIn(shoot), {'IMG_1': 'skip', 'IMG_3': 'skip'});
 
