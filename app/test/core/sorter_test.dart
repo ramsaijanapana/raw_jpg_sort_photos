@@ -9,13 +9,7 @@ import 'file_helpers.dart';
 void main() {
   late Directory tmp;
 
-  setUp(() async {
-    tmp = await Directory.systemTemp.createTemp('sorter_test_');
-  });
-
-  tearDown(() async {
-    await tmp.delete(recursive: true);
-  });
+  setUp(() => tmp = tempFolder());
 
   Future<File> createFile(String path, [String content = 'data']) async {
     final f = File(path);
@@ -76,36 +70,28 @@ void main() {
   group('sortPhotos — copy to separate output', () {
     test('copies RAW files, originals remain', () async {
       await createFile(p.join(tmp.path, 'photo.arw'), 'raw_data');
-      final outDir = await Directory.systemTemp.createTemp('sorter_out_');
+      final outDir = tempFolder();
 
-      try {
-        final result = await sortPhotos(input: tmp, output: outDir);
+      final result = await sortPhotos(input: tmp, output: outDir);
 
-        expect(result.rawCount, 1);
-        expect(result.moved, isFalse);
-        // Original still exists
-        expect(File(p.join(tmp.path, 'photo.arw')).existsSync(), isTrue);
-        // Copy in output
-        expect(File(p.join(outDir.path, 'RAW', 'photo.arw')).existsSync(), isTrue);
-      } finally {
-        await outDir.delete(recursive: true);
-      }
+      expect(result.rawCount, 1);
+      expect(result.moved, isFalse);
+      // Original still exists
+      expect(File(p.join(tmp.path, 'photo.arw')).existsSync(), isTrue);
+      // Copy in output
+      expect(File(p.join(outDir.path, 'RAW', 'photo.arw')).existsSync(), isTrue);
     });
 
     test('copies JPG files, originals remain', () async {
       await createFile(p.join(tmp.path, 'photo.jpg'), 'jpg_data');
-      final outDir = await Directory.systemTemp.createTemp('sorter_out_');
+      final outDir = tempFolder();
 
-      try {
-        final result = await sortPhotos(input: tmp, output: outDir);
+      final result = await sortPhotos(input: tmp, output: outDir);
 
-        expect(result.jpgCount, 1);
-        expect(result.moved, isFalse);
-        expect(File(p.join(tmp.path, 'photo.jpg')).existsSync(), isTrue);
-        expect(File(p.join(outDir.path, 'JPG', 'photo.jpg')).existsSync(), isTrue);
-      } finally {
-        await outDir.delete(recursive: true);
-      }
+      expect(result.jpgCount, 1);
+      expect(result.moved, isFalse);
+      expect(File(p.join(tmp.path, 'photo.jpg')).existsSync(), isTrue);
+      expect(File(p.join(outDir.path, 'JPG', 'photo.jpg')).existsSync(), isTrue);
     });
   });
 

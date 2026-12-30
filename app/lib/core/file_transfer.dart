@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import 'can_write.dart';
 import 'rename_if_free.dart';
 
 /// Copies [source] to [target], a name nothing in that folder has.
@@ -24,7 +25,7 @@ Future<void> copyFile(File source, String target) async {
 /// photo be copied in the meantime. When any of it fails, nothing of the copy
 /// stays behind.
 class UnnamedCopy {
-  UnnamedCopy._(this._file, this.target, this.size);
+  UnnamedCopy._(this._file, this.target, this._original);
 
   static Future<UnnamedCopy> of(
     File source,
@@ -33,24 +34,30 @@ class UnnamedCopy {
   }) async {
     final copy = File(temporaryPath(p.dirname(target)));
     try {
-      final size = await source.length();
+      final original = await source.stat();
       if (await _passesOnLock(source)) {
         await source.openRead().pipe(copy.openWrite());
       } else {
         await source.copy(copy.path);
       }
-      if (await copy.length() != size ||
-          checkEveryByte &&
-              !await sameContent(source, copy.path, everyByte: true)) {
+      // Some programs write a rating or edits right into a photo.
+      if (await _hasChanged(source, original)) {
+        throw FileSystemException(
+          'The photo was changed while it was copied',
+          source.path,
+        );
+      }
+      if (await copy.length() != original.size ||
+          checkEveryByte && !await sameContent(source, copy.path)) {
         throw FileSystemException(
           'The copy did not match the original',
           source.path,
         );
       }
-      await _carryOverDate(source, copy);
-      return UnnamedCopy._(copy, target, size);
+      await _setDate(copy, original.modified);
+      return UnnamedCopy._(copy, target, original);
     } catch (_) {
-      await _discard(copy);
+      await discardFile(copy);
       rethrow;
     }
   }
@@ -59,16 +66,18 @@ class UnnamedCopy {
 
   /// The path that it is to get.
   final String target;
-  final int size;
+
+  /// What the original was like when it was copied.
+  final FileStat _original;
 
   /// Waits until all of it is on the disk.
-  Future<void> flush() => _orDiscard(flushToDisk(_file.path, size));
+  Future<void> flush() => _orDiscard(flushToDisk(_file.path, _original.size));
 
   /// Gives it its name, unless that is taken. This comes after [flush]: a
   /// photo's name must not stand for something that can still get lost.
   Future<void> giveName() => _orDiscard(_rename(_file, target));
 
-  Future<void> discard() => _discard(_file);
+  Future<void> discard() => discardFile(_file);
 
   Future<void> _orDiscard(Future<void> work) async {
     try {
@@ -102,13 +111,13 @@ Future<void> moveFile(File source, String target) async {
 /// That it was free when somebody last looked is not enough: in a big folder
 /// this can be minutes ago, and another program may have put a photo there
 /// since.
-Future<void> _rename(File file, String target) async {
-  if (await renameIfFree(file.path, target)) return;
-  if (await isTaken(target)) throw FileSystemException(nameTaken, target);
-  // Works on the drives that cannot do both in one step, and otherwise says
-  // what is wrong.
-  await file.rename(target);
-}
+Future<void> _rename(File file, String target) => retryWhileInUse(() async {
+      if (await renameIfFree(file.path, target)) return;
+      if (await isTaken(target)) throw FileSystemException(nameTaken, target);
+      // Works on the drives that cannot do both in one step, and otherwise
+      // says what is wrong.
+      await file.rename(target);
+    });
 
 /// Whether anything has the name [path], be it a link that leads nowhere.
 Future<bool> isTaken(String path) async =>
@@ -131,24 +140,22 @@ const nameTaken = 'Another file has taken its name';
 const folderGone = 'The folder it belongs in is no longer there';
 
 Future<void> _moveToOtherDrive(File source, String target) async {
-  final before = await source.stat();
   final copy = await UnnamedCopy.of(source, target, checkEveryByte: true);
   await copy.flush();
   await copy.giveName();
   // The copy is on the disk, but its name may not be. Losing power after the
   // original is deleted must not leave a photo that nobody can find.
-  await flushToDisk(target, copy.size);
+  await flushToDisk(target, copy._original.size);
   // All this takes a while, in which another program may have saved something
   // into the photo that the copy does not have.
-  final now = await source.stat();
-  if (now.size != before.size || now.modified != before.modified) {
+  if (await _hasChanged(source, copy._original)) {
     throw FileSystemException(
       'It was copied, but the original has changed since',
       source.path,
     );
   }
   try {
-    await source.delete();
+    await retryWhileInUse(source.delete);
   } on FileSystemException catch (e) {
     // Leave the copy: an original that seems impossible to delete may be gone
     // after all, for example when the answer of a network drive got lost.
@@ -169,9 +176,10 @@ Future<void> _moveToOtherDrive(File source, String target) async {
 Future<bool> _passesOnLock(File photo) async =>
     (Platform.isMacOS || Platform.isIOS) && await _isLocked(photo);
 
+/// Whether [file] is there, but may not be changed.
 Future<bool> _isLocked(File file) async {
-  // Opening a file that is gone would bring it back, but empty.
   if (!await file.exists()) return false;
+  if (!Platform.isWindows) return !await canWrite(file.path);
   try {
     // Changes nothing, but fails when nothing may be changed.
     await (await file.open(mode: FileMode.append)).close();
@@ -181,11 +189,17 @@ Future<bool> _isLocked(File file) async {
   }
 }
 
-/// Gives [copy] the modified time of [source], where the system does not do
-/// that by itself.
-Future<void> _carryOverDate(File source, File copy) async {
+/// Whether [file] is no longer what it was [before], as far as its size and
+/// date can tell.
+Future<bool> _hasChanged(File file, FileStat before) async {
+  final now = await file.stat();
+  return now.size != before.size || now.modified != before.modified;
+}
+
+/// Gives [copy] the date of the original, where the system does not do that by
+/// itself.
+Future<void> _setDate(File copy, DateTime modified) async {
   try {
-    final modified = await source.lastModified();
     if (await copy.lastModified() != modified) {
       await copy.setLastModified(modified);
     }
@@ -195,12 +209,38 @@ Future<void> _carryOverDate(File source, File copy) async {
   }
 }
 
-Future<void> _discard(File file) async {
+/// Deletes [file], which is not needed any more, if that is possible.
+Future<void> discardFile(File file) async {
   try {
-    await file.delete();
+    await retryWhileInUse(file.delete);
   } on FileSystemException {
     // Never created, or on a drive that is gone.
   }
+}
+
+/// Does [work], and tries again for about a second if that fails because
+/// somebody has the file open.
+///
+/// On Windows, nobody can rename, replace or delete a file then, and a virus
+/// scanner, OneDrive or this app's own Review often has a photo open for a
+/// moment.
+///
+/// Replacing a file that is open looks like a lack of rights. [orDenied] waits
+/// in that case, too. That is not for photos: a folder can hold thousands that
+/// really may not be moved.
+Future<T> retryWhileInUse<T>(
+  Future<T> Function() work, {
+  bool orDenied = false,
+}) async {
+  for (final pause in const [20, 40, 80, 160, 320, 640]) {
+    try {
+      return await work();
+    } on FileSystemException catch (e) {
+      if (!_isInUse(e) && !(orDenied && _isDenied(e))) rethrow;
+    }
+    await Future<void>.delayed(Duration(milliseconds: pause));
+  }
+  return work();
 }
 
 /// Waits until all [size] bytes of the file at [path] are on the disk.
@@ -249,27 +289,26 @@ int _temporaryFiles = 0;
 // Comparing
 // ---------------------------------------------------------------------------
 
-const _blockSize = 64 * 1024;
-const _sampledBlocks = 8;
+/// Both files can be on one spinning disk, which has to go back and forth
+/// between them for every block.
+const _blockSize = 1024 * 1024;
 
-/// Whether [ours] and the file at [theirs] hold the same photo.
+/// Whether [ours] and the file at [theirs] are the same, down to the last byte.
 ///
-/// Compares the sizes, then blocks spread over both files. Two frames can
-/// have exactly the same size, but not the same start, end and six places in
-/// between. Some programs write a rating or edits into a photo and keep its
-/// size, but not its date, so then every byte counts. Pass [everyByte] before
-/// relying on it to delete anything.
+/// People empty their card because the app says that a photo is there already.
+/// Size and date do not prove that: a copy that was damaged on the way has
+/// both, and so can a photo that was edited.
 ///
 /// A file at [theirs] that cannot be read is not the same, and neither is a
 /// link, which is worth nothing without the file it leads to. Throws a
 /// [FileSystemException] when [ours] cannot be read.
-Future<bool> sameContent(File ours, String theirs, {bool everyByte = false}) {
+Future<bool> sameContent(File ours, String theirs) {
   final path = ours.path;
   // In the background, so that comparing never holds up the screen.
-  return Isolate.run(() => _sameContent(path, theirs, everyByte));
+  return Isolate.run(() => _sameContent(path, theirs));
 }
 
-bool _sameContent(String ours, String theirs, bool everyByte) {
+bool _sameContent(String ours, String theirs) {
   final open = <RandomAccessFile>[];
   try {
     final a = File(ours).openSync();
@@ -281,17 +320,21 @@ bool _sameContent(String ours, String theirs, bool everyByte) {
 
     final size = a.lengthSync();
     if (b.lengthSync() != size) return false;
-    final blockA = Uint8List(_blockSize);
-    final blockB = Uint8List(_blockSize);
-    final all = everyByte || !_haveSameDate(ours, theirs);
-    for (final offset in _blocksToCompare(size, everyByte: all)) {
-      a.setPositionSync(offset);
-      b.setPositionSync(offset);
+    // Compared eight bytes at a time, which is much faster than one by one.
+    final wordsA = Uint64List(_blockSize ~/ 8);
+    final wordsB = Uint64List(_blockSize ~/ 8);
+    final blockA = Uint8List.view(wordsA.buffer);
+    final blockB = Uint8List.view(wordsB.buffer);
+    for (var done = 0; done < size;) {
       final length = a.readIntoSync(blockA);
-      if (b.readIntoSync(blockB) != length) return false;
-      for (var i = 0; i < length; i++) {
-        if (blockA[i] != blockB[i]) return false;
+      if (length == 0 || b.readIntoSync(blockB) != length) return false;
+      // The last word can reach beyond the end of the files. What is there is
+      // left from the block before, and the same in both.
+      final words = (length + 7) ~/ 8;
+      for (var i = 0; i < words; i++) {
+        if (wordsA[i] != wordsB[i]) return false;
       }
+      done += length;
     }
     return true;
   } on FileSystemException catch (e) {
@@ -303,28 +346,6 @@ bool _sameContent(String ours, String theirs, bool everyByte) {
     }
   }
 }
-
-/// Whether the files were last changed at the same time, as far as a memory
-/// card can tell: that stores the local time, to two seconds.
-bool _haveSameDate(String a, String b) {
-  final apart = File(a)
-      .lastModifiedSync()
-      .difference(File(b).lastModifiedSync())
-      .inSeconds
-      .abs();
-  // All time zones are multiples of a quarter of an hour apart.
-  const quarter = 15 * 60;
-  return (apart + 2) % quarter <= 4;
-}
-
-/// Where the blocks to compare start, in files of [size] bytes.
-Iterable<int> _blocksToCompare(int size, {required bool everyByte}) =>
-    everyByte || size <= _sampledBlocks * _blockSize
-        ? Iterable.generate((size / _blockSize).ceil(), (i) => i * _blockSize)
-        : Iterable.generate(
-            _sampledBlocks,
-            (i) => (size - _blockSize) * i ~/ (_sampledBlocks - 1),
-          );
 
 // ---------------------------------------------------------------------------
 // Explaining
@@ -344,6 +365,10 @@ bool isDiskFull(FileSystemException error) =>
 /// has.
 bool _isInUse(FileSystemException error) =>
     Platform.isWindows && const {32, 33}.contains(error.osError?.errorCode);
+
+/// `ERROR_ACCESS_DENIED`, which only Windows has.
+bool _isDenied(FileSystemException error) =>
+    Platform.isWindows && error.osError?.errorCode == 5;
 
 /// `ERROR_WRITE_PROTECT` on Windows, `EROFS` elsewhere.
 bool _isWriteProtected(FileSystemException error) =>

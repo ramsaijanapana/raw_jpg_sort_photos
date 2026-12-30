@@ -5,16 +5,12 @@ import 'package:path/path.dart' as p;
 import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/core/sorter.dart';
 
+import 'file_helpers.dart';
+
 void main() {
   late Directory tmp;
 
-  setUp(() async {
-    tmp = await Directory.systemTemp.createTemp('sorter_cancel_test_');
-  });
-
-  tearDown(() async {
-    await tmp.delete(recursive: true);
-  });
+  setUp(() => tmp = tempFolder());
 
   Future<File> createFile(String path, [String content = 'data']) async {
     final f = File(path);

@@ -18,6 +18,10 @@ class _FailingFile implements File {
   @override
   String get path => _file.path;
   @override
+  Future<FileStat> stat() => _file.stat();
+  @override
+  Future<bool> exists() => _file.exists();
+  @override
   Future<int> length() => _file.length();
   @override
   Future<DateTime> lastModified() => _file.lastModified();
@@ -26,6 +30,36 @@ class _FailingFile implements File {
       _file.open(mode: mode);
   @override
   Future<File> copy(String newPath) => _copy(newPath);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A photo that somebody moves [_elsewhere] as soon as the app has seen it.
+class _MovedAway implements File {
+  _MovedAway(this._file, this._elsewhere);
+
+  final File _file;
+  final String _elsewhere;
+
+  @override
+  String get path => _file.path;
+  @override
+  Future<FileStat> stat() => _file.stat();
+  @override
+  Future<bool> exists() async {
+    final isThere = await _file.exists();
+    if (isThere) await _file.rename(_elsewhere);
+    return isThere;
+  }
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
+      _file.open(mode: mode);
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) =>
+      _file.openRead(start, end);
+  @override
+  Future<File> copy(String newPath) => _file.copy(newPath);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -81,6 +115,8 @@ class _RecordedFile implements File {
   String get path => _file.path;
   @override
   Future<FileStat> stat() => _file.stat();
+  @override
+  Future<bool> exists() => _file.exists();
   @override
   Future<int> length() => _file.length();
   @override
@@ -245,6 +281,33 @@ void main() {
       expect(treeOf(to), isEmpty);
     });
 
+    test('a photo that is changed while it is copied is not copied', () async {
+      // Some programs write a rating into a photo, which keeps its size. What
+      // the copy got could be the old photo with the new date.
+      for (final change in ['new', 'longer']) {
+        final photo = put(from, 'IMG_1.ARW', 'raw')
+          ..setLastModifiedSync(DateTime(2019, 5, 4, 12));
+        final changing = _FailingFile(photo, (path) async {
+          final copy = await photo.copy(path);
+          photo.writeAsStringSync(change);
+          return copy;
+        });
+
+        await expectLater(
+          copyFile(changing, target('IMG_1.ARW')),
+          throwsA(
+            isA<FileSystemException>().having(
+              (e) => e.message,
+              'message',
+              'The photo was changed while it was copied',
+            ),
+          ),
+        );
+        expect(treeOf(to), isEmpty);
+        expect(treeOf(from), {'IMG_1.ARW': change});
+      }
+    });
+
     test('a copy that fails halfway is thrown away', () async {
       final photo = put(from, 'IMG_1.ARW', 'raw');
       final broken = _FailingFile(photo, (path) {
@@ -292,6 +355,22 @@ void main() {
       expect(File(target('IMG_1.ARW')).lastModifiedSync(), taken);
     });
 
+    test('a photo that is moved away just then leaves no empty one behind',
+        () async {
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+      final elsewhere = tempFolder();
+      final leaving = _MovedAway(photo, p.join(elsewhere.path, 'IMG_1.ARW'));
+
+      try {
+        await copyFile(leaving, target('IMG_1.ARW'));
+      } on FileSystemException {
+        // On a Mac, which looks whether it is locked. Others may copy it.
+      }
+      for (final folder in [from, to, elsewhere]) {
+        expect(treeOf(folder).values, everyElement('raw'));
+      }
+    });
+
     test('a name that was taken meanwhile is left alone', () async {
       final photo = put(from, 'IMG_1.ARW', 'raw');
       final late = _FailingFile(photo, (path) {
@@ -307,12 +386,48 @@ void main() {
     });
   });
 
+  group('a copy that somebody has open for a moment', () {
+    late UnnamedCopy copy;
+    late Future<void> isClosed;
+
+    setUp(() async {
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+      copy = await UnnamedCopy.of(photo, target('IMG_1.ARW'));
+      isClosed = holdOpen(to.listSync().single as File);
+    });
+
+    test('gets its name', () async {
+      await copy.giveName();
+
+      await isClosed;
+      expect(treeOf(to), {'IMG_1.ARW': 'raw'});
+    });
+
+    test('is thrown away', () async {
+      await copy.discard();
+
+      await isClosed;
+      expect(treeOf(to), isEmpty);
+    });
+  });
+
   group('moveFile', () {
     test('renames within a drive', () async {
       final photo = put(from, 'IMG_1.ARW', 'raw');
 
       await moveFile(photo, target('IMG_1.ARW'));
 
+      expect(treeOf(from), isEmpty);
+      expect(treeOf(to), {'IMG_1.ARW': 'raw'});
+    });
+
+    test('waits while somebody has the photo open for a moment', () async {
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+      final isClosed = holdOpen(photo);
+
+      await moveFile(photo, target('IMG_1.ARW'));
+
+      await isClosed;
       expect(treeOf(from), isEmpty);
       expect(treeOf(to), {'IMG_1.ARW': 'raw'});
     });
@@ -367,6 +482,20 @@ void main() {
         File(p.join(other.path, 'IMG_1.ARW')).lastModifiedSync(),
         taken,
       );
+    });
+
+    test('waits to remove an original that somebody has open for a moment',
+        () async {
+      final other = folderOnOtherDrive();
+      if (other == null) return markTestSkipped('Needs a second drive');
+      final photo = put(from, 'IMG_1.ARW', 'raw');
+      final isClosed = holdOpen(photo);
+
+      await moveFile(photo, p.join(other.path, 'IMG_1.ARW'));
+
+      await isClosed;
+      expect(treeOf(from), isEmpty);
+      expect(treeOf(other), {'IMG_1.ARW': 'raw'});
     });
 
     test('the original goes only when the copy is safe on the other drive',
@@ -508,7 +637,6 @@ void main() {
 
       expect(await sameContent(ours, ours.path), isTrue);
       expect(await sameContent(ours, theirs.path), isTrue);
-      expect(await sameContent(ours, theirs.path, everyByte: true), isTrue);
     });
 
     test('empty files are the same', () async {
@@ -518,14 +646,21 @@ void main() {
       expect(await sameContent(ours, theirs.path), isTrue);
     });
 
-    test('one byte is enough to tell small files apart', () async {
+    test('one byte is enough to tell two files apart', () async {
+      const mega = 1024 * 1024;
       final random = Random(1);
-      for (final size in [1, 100, 64 * 1024, 64 * 1024 + 1, 400000]) {
+      for (final size in [1, 7, 8, 9, 400000, mega, mega + 1, 3 * mega + 13]) {
         final bytes = Uint8List.fromList(
           List.generate(size, (_) => random.nextInt(256)),
         );
         ours.writeAsBytesSync(bytes);
-        for (final at in {0, size ~/ 2, size - 1}) {
+        theirs.writeAsBytesSync(bytes);
+        expect(await sameContent(ours, theirs.path), isTrue, reason: '$size');
+        for (final at in {
+          0,
+          size - 1,
+          for (var i = 0; i < 4; i++) random.nextInt(size),
+        }) {
           bytes[at] ^= 1;
           theirs.writeAsBytesSync(bytes);
           bytes[at] ^= 1;
@@ -538,64 +673,25 @@ void main() {
       }
     });
 
-    test('large files are told apart by start, end and places between',
+    test('a copy with a hole in it is not the same, whatever its date',
         () async {
-      const size = 30 * 1024 * 1024;
-      final bytes = Uint8List(size);
-      ours.writeAsBytesSync(bytes);
-      for (final (start, end) in [
-        (0, 1),
-        (size - 1, size),
-        (size ~/ 3, size ~/ 3 + size ~/ 6),
-      ]) {
-        theirs.writeAsBytesSync(
-          Uint8List(size)..fillRange(start, end, 1),
-        );
-        expect(
-          await sameContent(ours, theirs.path),
-          isFalse,
-          reason: 'bytes $start to $end',
-        );
-      }
-    });
-
-    test('every byte counts when asked', () async {
-      const size = 9 * 1024 * 1024 + 3;
-      ours.writeAsBytesSync(Uint8List(size));
-      final random = Random(2);
-      for (var i = 0; i < 5; i++) {
-        theirs.writeAsBytesSync(Uint8List(size)..[random.nextInt(size)] = 1);
-        expect(
-          await sameContent(ours, theirs.path, everyByte: true),
-          isFalse,
-        );
-      }
-    });
-
-    test('or when the date is another one', () async {
-      const size = 9 * 1024 * 1024;
       final date = DateTime(2024, 5, 1, 12);
+      final bytes = Uint8List(24 * 1024 * 1024)..fillRange(0, 12 << 20, 1);
       ours
-        ..writeAsBytesSync(Uint8List(size))
+        ..writeAsBytesSync(bytes)
         ..setLastModifiedSync(date);
-      // In none of the places that are compared otherwise.
-      theirs.writeAsBytesSync(Uint8List(size)..[100 * 1024] = 1);
-      for (final (apart, everyByte) in [
-        (Duration.zero, false),
-        // All that a memory card knows is the local time, to two seconds.
-        (const Duration(seconds: 2), false),
-        (const Duration(hours: -1, seconds: 1), false),
-        (const Duration(hours: 5, minutes: 45), false),
-        (const Duration(minutes: 1), true),
-        (const Duration(days: -300, minutes: 7), true),
-      ]) {
-        theirs.setLastModifiedSync(date.add(apart));
-        expect(
-          await sameContent(ours, theirs.path),
-          !everyByte,
-          reason: '$apart apart',
-        );
-      }
+      theirs
+        ..writeAsBytesSync(bytes..fillRange(100 << 10, 3300 << 10, 0))
+        ..setLastModifiedSync(date);
+
+      expect(await sameContent(ours, theirs.path), isFalse);
+    });
+
+    test('nor is one that breaks off', () async {
+      ours.writeAsBytesSync(Uint8List(2 << 20));
+      theirs.writeAsBytesSync(Uint8List(1 << 20));
+
+      expect(await sameContent(ours, theirs.path), isFalse);
     });
 
     test('something unreadable at the destination is not the same', () async {
