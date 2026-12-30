@@ -35,7 +35,7 @@ class UnnamedCopy {
     final copy = File(temporaryPath(p.dirname(target)));
     try {
       final original = await source.stat();
-      if (await _passesOnLock(source)) {
+      if (await _isLeftToUs(source)) {
         await source.openRead().pipe(copy.openWrite());
       } else {
         await source.copy(copy.path);
@@ -168,13 +168,14 @@ Future<void> _moveToOtherDrive(File source, String target) async {
   }
 }
 
-/// Whether a copy of [photo] would be locked when the system makes it.
+/// Whether the system makes no good copy of [photo], so that the app has to.
 ///
 /// Protecting a photo in the camera locks it for macOS, just as the Finder
 /// can, and there every copy is locked as well. Such a copy could not be given
-/// its name, or be deleted.
-Future<bool> _passesOnLock(File photo) async =>
-    (Platform.isMacOS || Platform.isIOS) && await _isLocked(photo);
+/// its name, or be deleted. Windows fails to copy what a link leads to.
+Future<bool> _isLeftToUs(File photo) async => Platform.isWindows
+    ? FileSystemEntity.isLink(photo.path)
+    : (Platform.isMacOS || Platform.isIOS) && await _isLocked(photo);
 
 /// Whether [file] is there, but may not be changed.
 Future<bool> _isLocked(File file) async {

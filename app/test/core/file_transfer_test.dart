@@ -355,6 +355,19 @@ void main() {
       expect(File(target('IMG_1.ARW')).lastModifiedSync(), taken);
     });
 
+    test('a photo that is shown through a link becomes a file', () async {
+      final taken = DateTime(2019, 5, 4, 12);
+      put(from, 'elsewhere/IMG_1.ARW', 'raw').setLastModifiedSync(taken);
+      final link =
+          linkOrSkip(p.join(from.path, 'IMG_1.ARW'), 'elsewhere/IMG_1.ARW');
+      if (link == null) return;
+
+      await copyFile(File(link.path), target('IMG_1.ARW'));
+
+      expect(treeOf(to), {'IMG_1.ARW': 'raw'});
+      expect(File(target('IMG_1.ARW')).lastModifiedSync(), taken);
+    });
+
     test('a photo that is moved away just then leaves no empty one behind',
         () async {
       final photo = put(from, 'IMG_1.ARW', 'raw');
