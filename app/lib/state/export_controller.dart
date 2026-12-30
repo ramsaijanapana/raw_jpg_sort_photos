@@ -85,6 +85,14 @@ class ExportController extends Notifier<ExportUiState> {
         'Try again when that is done.',
       );
     }
+    final cull = ref.read(cullControllerProvider.notifier);
+    if (!await cull.isStillThere()) {
+      return _fail(
+        'Other photos are in the place of “${p.basename(folder)}” now. Read '
+        'the folder again to see them.',
+      );
+    }
+    if (!ref.mounted) return;
     final throttle = ProgressThrottle((progress) {
       if (!ref.mounted) return;
       state = ExportUiState(phase: ExportPhase.running, progress: progress);

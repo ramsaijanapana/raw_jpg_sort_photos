@@ -156,6 +156,27 @@ void main() {
     expect(now().result!.copied, 2);
   });
 
+  test('copies nothing of another card that is in the same place', () async {
+    final cardA = shoot.renameSync('${shoot.path}_A');
+    addTearDown(() => cardA.deleteSync(recursive: true));
+    put(shoot, 'IMG_1.ARW', 'photo 1 of another camera');
+    await run();
+    expect(now().phase, ExportPhase.error);
+    expect(
+      now().message,
+      'Nothing was exported. Other photos are in the place of '
+      '“${p.basename(shoot.path)}” now. Read the folder again to see them.',
+    );
+    expect(namesIn(selects), isEmpty);
+
+    await app.read(cullControllerProvider.notifier).reload();
+    await app
+        .read(cullControllerProvider.notifier)
+        .setFlagAt(0, CullFlag.keep);
+    await run();
+    expect(treeOf(selects), {'IMG_1.ARW': 'photo 1 of another camera'});
+  });
+
   test('waits until Review knows where a sort has put the photos', () async {
     final sort = app.read(sortControllerProvider.notifier);
     for (var i = 6; i <= 300; i++) {
