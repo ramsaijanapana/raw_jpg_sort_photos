@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../state/cull_controller.dart';
 import '../state/export_controller.dart';
+import '../state/is_working.dart';
 import '../state/sort_controller.dart';
 import 'unsaved_decisions.dart';
 import 'widgets/app_dialog.dart';
@@ -103,7 +104,7 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
     return switch (sort.phase) {
       SortPhase.sorting => sort.movesFiles ? _Work.moving : _Work.copying,
       SortPhase.undoing => _Work.undoing,
-      _ when ref.read(_isWorkingProvider) => _Work.exporting,
+      _ when ref.read(isWorkingProvider) => _Work.exporting,
       _ => null,
     };
   }
@@ -112,7 +113,7 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
   Widget build(BuildContext context) {
     final onBack = widget.onBack;
     // Android leaves by itself when that costs nothing.
-    final isAtStake = ref.watch(_isWorkingProvider) ||
+    final isAtStake = ref.watch(isWorkingProvider) ||
         ref.watch(cullControllerProvider.select((review) => review.saveFailed));
     return PopScope(
       canPop: onBack == null && !isAtStake,
@@ -123,12 +124,6 @@ class _CloseGuardState extends ConsumerState<CloseGuard> with WindowListener {
     );
   }
 }
-
-final _isWorkingProvider = Provider.autoDispose<bool>(
-  (ref) =>
-      ref.watch(sortControllerProvider.select((sort) => sort.busy)) ||
-      ref.watch(exportControllerProvider).phase == ExportPhase.running,
-);
 
 enum _Work {
   moving(
@@ -190,7 +185,7 @@ class _StopDialogState extends ConsumerState<_StopDialog> {
   @override
   void initState() {
     super.initState();
-    ref.listenManual(_isWorkingProvider, fireImmediately: true, (_, working) {
+    ref.listenManual(isWorkingProvider, fireImmediately: true, (_, working) {
       // After the dialog has been built, should it be over that quickly.
       if (!working) scheduleMicrotask(_onWorkDone);
     });

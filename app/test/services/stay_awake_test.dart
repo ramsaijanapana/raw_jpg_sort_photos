@@ -45,6 +45,7 @@ void main() {
 
     Future<void> export(Directory destination) =>
         app.read(exportControllerProvider.notifier).run(
+              folder: shoot.path,
               destination: destination.path,
               includeJpgs: true,
               includeSidecars: true,
