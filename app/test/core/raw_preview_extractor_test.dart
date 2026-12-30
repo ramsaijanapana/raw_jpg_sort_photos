@@ -93,6 +93,12 @@ void main() {
       expect(await thumbnail(pef(start: 'PENTAX \x00MM')), '640x480');
     });
 
+    test('Leica keeps the large preview in the maker note', () async {
+      expect(await preview(olderLeicaDng()), '1472x976');
+      expect(await thumbnail(olderLeicaDng()), '1472x976');
+      expect(await preview(olderLeicaDng(orientation: 8)), '1472x976 turned 8');
+    });
+
     test('Panasonic adds a preview in full size', () async {
       expect(await preview(rw2(large: true)), '6000x4000');
       expect(await thumbnail(rw2(large: true)), '1920x1280 turned 1');
@@ -366,6 +372,8 @@ void main() {
 
     final files = [
       for (final (make, _) in rawFiles.values) make(orientation: 6),
+      for (final make in [olderNef, olderOrf, olderLeicaDng])
+        make(orientation: 6),
       cameraJpg(jpeg(full, exif: exifBlock(orientation: 6)), [
         (smallerVersion, jpeg(medium)),
       ]),

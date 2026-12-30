@@ -14,6 +14,7 @@ import 'tiff_ifd.dart';
 /// | ARW, SRW, PEF | directories chained or nested in a TIFF | TIFF |
 /// | NEF | the same; small ones in the maker note on older cameras | TIFF |
 /// | CR2, DNG | the image data of a directory | TIFF |
+/// | DNG by Leica | the same; in the maker note on some cameras | TIFF |
 /// | RW2 | a field of the main directory | TIFF, more in the JPEG |
 /// | ORF | the maker note | TIFF |
 /// | RAF | named in the file header | in the JPEG |
@@ -122,6 +123,11 @@ Iterable<ByteRange> _makerNotePreviews(Tiff tiff) sync* {
     yield* _rangeIn(tiff, own(4).directory(6), 0x0004, 0x0003);
   } else if (name.startsWith('PENTAX \x00')) {
     yield* _rangeIn(tiff, own(8).directory(10), 0x0004, 0x0003);
+  } else if (name.startsWith('LEICA\x00\x02\xFF')) {
+    // The M (Typ 240), M Monochrom (Typ 246), S2 and S (Typ 006). The JPEG is
+    // a field of its own.
+    final jpeg = tiff.directory(note.offset - tiff.base + 8)?.location(0x0300);
+    if (jpeg != null) yield jpeg;
   } else if (name.startsWith('Nikon\x00')) {
     final nikon = Tiff.open(source, note.offset + 10);
     if (nikon == null) return;

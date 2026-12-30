@@ -434,6 +434,37 @@ Uint8List dng({int orientation = 1, int sensor = 8000}) => tiff(
       }),
     );
 
+/// A DNG by an older Leica: next to a tiny picture in the usual place, the only
+/// preview is a field of the maker note, whose offsets count from the start of
+/// the file.
+Uint8List olderLeicaDng({int orientation = 1, int sensor = 8000}) {
+  final note = placed(
+    (offset) => joined([
+      [...'LEICA\x00'.codeUnits, 2, 0xFF],
+      directories(
+        Ifd({0x0300: data(jpeg((1472, 976))), 0x0303: text('Test 1:2/50')}),
+        at: offset + 8,
+        endian: Endian.big,
+      ),
+    ]),
+  );
+  return tiff(
+    Ifd({
+      ..._camera('LEICA M (Typ 240)', orientation, {0x927C: note}),
+      ..._strip(jpeg(thumb), compression: 7),
+      0x0106: short(6),
+      0xC612: data([1, 4, 0, 0]),
+      0x014A: [
+        Ifd({
+          ..._strip(losslessJpeg(sensor), compression: 7),
+          0x0106: short(32803),
+        }),
+      ],
+    }),
+    endian: Endian.big,
+  );
+}
+
 Uint8List nef({int orientation = 1, int sensor = 8000}) => tiff(
       Ifd({
         ..._camera('NIKON D750', orientation),
