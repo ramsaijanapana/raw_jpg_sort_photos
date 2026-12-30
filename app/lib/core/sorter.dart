@@ -56,7 +56,10 @@ Future<SortResult> sortPhotos({
     await root.create(recursive: true);
     final raws = await DestinationFolder.open(p.join(root.path, 'RAW'));
     final jpgs = await DestinationFolder.open(p.join(root.path, 'JPG'));
-    final decisions = await DecisionKeeper.of(root);
+    final decisions = await DecisionKeeper.of(
+      root,
+      others: [Directory(raws.path), Directory(jpgs.path)],
+    );
 
     final transfer = PhotoTransfer(
       [
@@ -124,6 +127,15 @@ Future<SortResult> sortPhotos({
             editsBefore: file.editsBefore,
           ),
     ];
+    final decisionProblems = await decisions.follow(
+      moved: moves,
+      copied: [
+        if (!inPlace)
+          for (final file in [...photosArrived, ...photosThere])
+            FileMove(from: file.file.path, to: file.target!),
+      ],
+      source: inPlace ? null : input,
+    );
     return SortResult(
       rawCount: photosArrived.where((file) => file.folder == raws).length,
       jpgCount: photosArrived.where((file) => file.folder == jpgs).length,
@@ -134,7 +146,7 @@ Future<SortResult> sortPhotos({
       sidecarCount: arrived.length - photosArrived.length,
       renamed: photosArrived.where((file) => file.renamed).length,
       conflicts: conflicts,
-      failures: [...transfer.failures, ...await decisions.follow(moves)],
+      failures: [...transfer.failures, ...decisionProblems],
       moves: moves,
       total: total,
       stoppedReason: transfer.stoppedReason,

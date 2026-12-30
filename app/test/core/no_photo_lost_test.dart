@@ -777,7 +777,9 @@ class _Story {
 
   Files filesIn(Directory folder) {
     if (!folder.existsSync()) return {};
-    final files = treeOf(folder)..remove(cullSessionFileName);
+    // Decisions go with the photos, also into the folder of the copies.
+    final files = treeOf(folder)
+      ..removeWhere((name, _) => p.basename(name) == cullSessionFileName);
     if (otherDrive case final drive? when folder == shoot) {
       treeOf(drive).forEach((name, content) => files['RAW/$name'] = content);
     }

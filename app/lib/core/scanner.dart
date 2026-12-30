@@ -73,6 +73,43 @@ Future<List<PhotoPair>> scanPhotos(Directory folder) async {
     });
 }
 
+/// Finds out which photo of those that were there [before] each of those is that
+/// are there [now], after some were moved or joined by others. [placeOf] tells
+/// where a file from before is now, or null when it did not come here.
+///
+/// A photo is known by its RAW. Its JPG only tells when one of them has no RAW:
+/// that can have come later, or be gone. When photos share a JPG by now, it goes
+/// for the first one. It could be from the same camera as any of them.
+Map<PhotoPair, PhotoPair> recognizePhotos(
+  List<PhotoPair> now, {
+  required List<PhotoPair> before,
+  required String? Function(String path) placeOf,
+}) {
+  final byMainFile = <String, PhotoPair>{};
+  final byJpgOfRaw = <String, PhotoPair>{};
+  for (final photo in before) {
+    if (placeOf(photo.primary.path) case final place?) {
+      byMainFile[place] = photo;
+    }
+    if (photo case PhotoPair(raw: _?, :final jpg?)) {
+      if (placeOf(jpg.path) case final place?) {
+        byJpgOfRaw.putIfAbsent(place, () => photo);
+      }
+    }
+  }
+  final recognized = <PhotoPair, PhotoPair>{};
+  final jpgs = <String>{};
+  for (final photo in now) {
+    final jpg = photo.jpg?.path;
+    final isFirstWithJpg = jpg != null && jpgs.add(jpg);
+    final same = byMainFile[photo.primary.path] ??
+        (isFirstWithJpg ? byMainFile[jpg] : null) ??
+        (photo.raw == null ? byJpgOfRaw[jpg] : null);
+    if (same != null) recognized[photo] = same;
+  }
+  return recognized;
+}
+
 /// A photo file or sidecar that a scan came across.
 class _Found {
   _Found(this.file, this.folder) : name = p.basename(file.path);
@@ -148,14 +185,18 @@ List<_Photo> _photosFrom(List<_Found> files) {
 /// Sorted photos come first, then RAW files, then what is first by name.
 ///
 /// Except that `.jpg` goes before `.jpeg`: that is what cameras write, and the
-/// other is more likely to be an edited version.
+/// other is more likely to be an edited version. For the same reason, `.dng`
+/// goes after all other RAW files.
 int _byPrecedence(_Found a, _Found b) {
   if (a.isSorted != b.isSorted) return a.isSorted ? -1 : 1;
   if (isRaw(a.name) != isRaw(b.name)) return isRaw(a.name) ? -1 : 1;
+  if (_isDng(a.name) != _isDng(b.name)) return _isDng(a.name) ? 1 : -1;
   if (a.name.length != b.name.length) return a.name.length - b.name.length;
   final byName = a.name.compareTo(b.name);
   return byName != 0 ? byName : a.folder.compareTo(b.folder);
 }
+
+bool _isDng(String name) => p.extension(name).toLowerCase() == '.dng';
 
 /// The photos that [sidecar] holds edits of.
 ///

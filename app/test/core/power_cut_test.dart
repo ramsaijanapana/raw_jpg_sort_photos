@@ -164,13 +164,14 @@ void main() {
         final result = await sort(other);
 
         expect(result.failures, isEmpty);
-        expect(visible(other), {
+        expect(visible(other)..remove(cullSessionFileName), {
           'RAW/IMG_1.ARW': 'raw one',
           'RAW/IMG_1.xmp': 'edits one',
           'RAW/IMG_2.ARW': 'raw two',
           'JPG/IMG_1.JPG': 'jpg one',
           'JPG/IMG_3.JPG': 'jpg three',
         });
+        expect((await CullSession.load(other)).flags, decisions);
       },
     );
   });
@@ -209,10 +210,10 @@ void main() {
     await interrupt(
       () async {
         final writer = SessionWriter(Directory(shoot.path));
+        await writer.load();
         await writer.write({...decisions, 'IMG_2': CullFlag.keep});
         await writer.write({...decisions, 'IMG_2': CullFlag.skip});
       },
-      prepare: () => CullSession.load(shoot),
       check: () async {},
     );
   });

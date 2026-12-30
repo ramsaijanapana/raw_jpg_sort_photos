@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/cull_session.dart';
+import '../core/known_folder.dart';
 import '../core/models.dart';
 import '../core/scanner.dart';
 import '../services/folder_access_service.dart';
@@ -179,8 +179,12 @@ class CullController extends Notifier<CullState> {
   /// object as those on the screen when there is nothing left to save.
   Map<String, CullFlag> _saved = const {};
 
-  /// How many times saving was asked for.
-  int _saves = 0;
+  /// The photos decided on since the file was last asked for.
+  final _decidedSince = <String>{};
+
+  /// Where the app has moved photos since they were read, by where they were
+  /// then. Relative to the open folder, both of them.
+  final _moved = <String, String>{};
 
   final List<({String id, CullFlag previous})> _undoStack = [];
 
@@ -233,46 +237,56 @@ class CullController extends Notifier<CullState> {
       // Another folder can have been opened since the first question.
     } while (state.loading || state.dir != dir);
 
-    // Relative to the folder, which can be open under another name.
-    String placeOf(String path) => p.relative(path, from: folder);
-    await (_opening = _open(
-      dir.path,
-      stay: true,
-      moved: {
-        if (isOpen)
-          for (final move in moves) placeOf(move.from): placeOf(move.to),
-      },
-    ));
+    if (isOpen) {
+      // Relative to the folder, which can be open under another name.
+      String placeOf(String path) => p.relative(path, from: folder);
+      final places = {
+        for (final move in moves) placeOf(move.from): placeOf(move.to),
+      };
+      // They can have been moved before, without having been read since.
+      _moved.updateAll((_, place) => places[place] ?? place);
+      places.forEach((from, to) => _moved.putIfAbsent(from, () => to));
+    }
+    await (_opening = _open(dir.path, stay: true, isAsked: false));
   }
 
   /// Reads the folder at [path], and stays on the current photo if [stay].
   ///
-  /// [moved] is set when the app itself has changed the open folder. It has
-  /// the new place of every photo that was moved, by the old one.
+  /// [isAsked] is false when nobody has asked for that, but the app itself has
+  /// changed the open folder. Then nothing is given up that is not saved yet.
   Future<void> _open(
     String path, {
     bool stay = false,
-    Map<String, String>? moved,
+    bool isAsked = true,
   }) async {
     final generation = ++_openGeneration;
     bool stale() => generation != _openGeneration || !ref.mounted;
 
-    final again = state.dir != null && p.equals(state.dir!.path, path);
-    final gaveUp = state.saveFailed;
-    final known = gaveUp ? state.flags : _saved;
-    state = moved == null
+    final givenUp = isAsked && state.saveFailed ? state.flags : null;
+    state = isAsked
         ? state.copyWith(loading: true, error: null, notice: null)
         : state.copyWith(loading: true);
 
-    final dir = Directory(path);
-    final List<PhotoPair> pairs;
-    final CullSession session;
-    final int savesBefore;
+    final isSamePath = state.dir != null && p.equals(state.dir!.path, path);
+    final dir = isSamePath ? state.dir! : Directory(path);
+    final bool again;
+    List<PhotoPair> pairs;
+    CullSession session;
+    SessionWriter writer;
     try {
       await ref.read(folderAccessProvider).restore(path);
-      pairs = await scanPhotos(dir);
-      savesBefore = _saves;
-      session = await CullSession.load(dir);
+      do {
+        writer = SessionWriter(dir);
+        pairs = await scanPhotos(dir);
+        final photos = await KnownFolder.of(pairs);
+        if (stale()) return;
+        _decidedSince.clear();
+        session = await writer.load(photos);
+        // A sort that ends just now can have changed where the photos are, and
+        // what the ids in the file mean.
+      } while (writer.isOutdated);
+      // Another card can hold different photos under the very same paths.
+      again = isSamePath && await _look() != FolderFate.replaced;
     } catch (_) {
       if (stale()) return;
       state = state.copyWith(
@@ -285,23 +299,40 @@ class CullController extends Notifier<CullState> {
     if (stale()) return;
 
     final before = state;
-    final newIds = again
-        ? _newIds(before.pairs, pairs, folder: path, moved: moved ?? const {})
-        : const <String, String>{};
-    // The file counts, except for decisions that were made while it was read.
-    // But when photos were moved, it can have been written under old ids since,
-    // and the screen knows better about every photo it shows.
+    final known = givenUp ?? _saved;
+    final newIds = again ? _newIdsIn(pairs) : const <String, String>{};
+    // Ids under which the file still has the decision on a photo that goes by
+    // another one now. The app changes them there after a sort, as long as it
+    // knows which photo is meant.
+    bool isMissing(String id) =>
+        before.flags[id] != null && session.flags[newIds[id]] == null;
+    final oldIds = {
+      for (final MapEntry(key: id, value: newId) in newIds.entries)
+        if (id != newId &&
+            (_writer!.isUnderOldId(id) ||
+                isMissing(id) && session.flags[id] == before.flags[id]))
+          id,
+    };
+    // The file counts, since decisions can also have been made elsewhere. The
+    // screen only counts for what the file does not have yet, or not in the
+    // right place.
     final newer = {
       for (final MapEntry(key: id, value: newId) in newIds.entries)
-        if (moved != null || before.flags[id] != known[id]) id: newId,
+        if (_decidedSince.contains(id) ||
+            before.flags[id] != known[id] ||
+            oldIds.contains(id) ||
+            oldIds.contains(newId) ||
+            id != newId && isMissing(id))
+          id: newId,
     };
     final flags = Map.of(session.flags);
-    newer.keys.forEach(flags.remove);
+    oldIds.followedBy(newer.values).forEach(flags.remove);
     newer.forEach((id, newId) {
       if (before.flags[id] case final flag?) flags[newId] = flag;
     });
-    final isSaved = !again ||
-        _saves == savesBefore && mapEquals(flags, session.flags);
+    final isLost = !again &&
+        !identical(before.flags, known) &&
+        (before.saveFailed || isSamePath);
 
     final undoable = [
       for (final (:id, :previous) in _undoStack)
@@ -310,30 +341,30 @@ class CullController extends Notifier<CullState> {
     _undoStack
       ..clear()
       ..addAll(undoable);
+    _moved.clear();
 
+    final stays = stay && again;
     // A decision on the last photo must not lead past the first one here.
-    if (!stay) _advanceTimer?.cancel();
-    // Another card can hold different photos under the very same paths.
+    if (!stays) _advanceTimer?.cancel();
     ref.read(previewRepositoryProvider).clear();
-    _writer = SessionWriter(dir);
+    // The last writer can still be busy with decisions under the old ids.
+    _writer = writer..distrust(newer.keys.followedBy(newer.values));
     state = state.copyWith(
       dir: dir,
       pairs: List.unmodifiable(pairs),
       flags: Map.unmodifiable(flags),
-      index: stay
+      index: stays
           ? _whereToStay(before, pairs, newIds)
           : _firstOf(pairs, (photo) => !flags.containsKey(photo.id)),
-      filter: stay ? null : CullFilter.all,
+      filter: stays ? null : CullFilter.all,
       canUndo: _undoStack.isNotEmpty,
       loading: false,
       notice: session.loadIssue ??
-          (!again && before.saveFailed && !gaveUp
-              ? _notSavedIn(before.dir!)
-              : before.notice),
-      saveFailed: isSaved ? false : null,
+          (isLost ? _notSavedIn(before.dir!) : before.notice),
+      saveFailed: newer.isEmpty ? false : null,
     );
-    _saved = isSaved ? state.flags : session.flags;
-    if (!isSaved) await _save();
+    _saved = newer.isEmpty ? state.flags : session.flags;
+    if (newer.isNotEmpty) await _save();
 
     try {
       await ref.read(prefsServiceProvider).setLastCullDir(path);
@@ -346,23 +377,20 @@ class CullController extends Notifier<CullState> {
       'Your latest decisions in “${p.basename(folder.path)}” could not be '
       'saved.';
 
-  /// The ids that the photos [before] have among those [after] the [folder]
-  /// was read again, without those that are gone. [moved] has the new places
-  /// of photos by their old ones.
-  static Map<String, String> _newIds(
-    List<PhotoPair> before,
-    List<PhotoPair> after, {
-    required String folder,
-    required Map<String, String> moved,
-  }) {
-    String placeOf(PhotoPair photo) =>
-        p.relative(photo.primary.path, from: folder);
-    final idAt = {for (final photo in after) placeOf(photo): photo.id};
-    return {
-      for (final photo in before)
-        if (placeOf(photo) case final place)
-          photo.id: ?idAt[moved[place] ?? place],
-    };
+  /// The ids that the photos on show have among those that are there [now], by
+  /// their old ones. Without those that are gone.
+  Map<String, String> _newIdsIn(List<PhotoPair> now) {
+    final newIds = <String, String>{};
+    recognizePhotos(now, before: state.pairs, placeOf: _placeNow)
+        .forEach((photo, same) => newIds.putIfAbsent(same.id, () => photo.id));
+    return newIds;
+  }
+
+  /// Where the photo file is now that was at [path] when the folder was read.
+  String _placeNow(String path) {
+    final folder = state.dir!.path;
+    final place = p.relative(path, from: folder);
+    return p.join(folder, _moved[place] ?? place);
   }
 
   /// The photo that was on the screen, or if it is gone, the nearest one.
@@ -495,6 +523,7 @@ class CullController extends Notifier<CullState> {
   }
 
   Map<String, CullFlag> _withFlag(String id, CullFlag flag) {
+    _decidedSince.add(id);
     final flags = Map<String, CullFlag>.of(state.flags);
     if (flag == CullFlag.undecided) {
       flags.remove(id);
@@ -510,29 +539,23 @@ class CullController extends Notifier<CullState> {
   /// decisions that exist nowhere but on the screen.
   Future<bool> finishSaving() async {
     if (identical(state.flags, _saved)) return true;
-    // Once a card was gone, another one can be in its place.
-    if (state.saveFailed && !await _isStillHere()) return false;
+    // Once a card was gone, nothing at all can be in its place, or another one.
+    if (state.saveFailed && await _look() != FolderFate.same) return false;
     return ref.mounted && await _save();
   }
 
-  /// Whether any photo of the open folder can be found.
-  Future<bool> _isStillHere() async {
-    final some = {state.pairs.firstOrNull, state.currentPair};
-    for (final photo in some.nonNulls) {
-      try {
-        if (await photo.primary.exists()) return true;
-      } on FileSystemException {
-        // Nor can it be found on a drive that does not answer.
-      }
-    }
-    return false;
-  }
+  /// Whether the open folder still has the photos on show, for all that can be
+  /// told. It has not when another card is in the same place now.
+  Future<bool> isStillThere() async =>
+      state.dir == null || await _look() != FolderFate.replaced;
+
+  /// What has become of the open folder since it was read.
+  Future<FolderFate> _look() => _writer!.look(_placeNow);
 
   /// Returns whether it worked.
   Future<bool> _save() async {
     final writer = _writer;
     if (writer == null) return true;
-    _saves++;
     final flags = state.flags;
     final saved = await writer.write(flags);
     if (!ref.mounted) return saved;

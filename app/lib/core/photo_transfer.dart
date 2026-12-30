@@ -174,7 +174,7 @@ class TransferFile {
       outcome == TransferOutcome.arrived ||
       outcome == TransferOutcome.alreadyThere;
 
-  /// Where the file arrived.
+  /// Where the file is in its folder. Null when it is not there.
   String? target;
 
   /// Whether it arrived under a numbered name.
@@ -403,7 +403,11 @@ class PhotoTransfer {
     final place = await _lookAt(file, number ?? 0);
     if (place == _Place.unknown) return;
     if (place == _Place.same) {
-      file.outcome = TransferOutcome.alreadyThere;
+      final name = numberedName(file.name, number ?? 0);
+      file
+        ..outcome = TransferOutcome.alreadyThere
+        ..target =
+            p.join(file.folder.path, await file.folder.occupantOf(name));
     } else if (number == null && !file.isEdits) {
       file.outcome = TransferOutcome.nameTaken;
     } else if (place == _Place.free) {

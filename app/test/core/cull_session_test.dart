@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:photo_sorter/core/cull_session.dart';
+import 'package:photo_sorter/core/known_folder.dart';
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/core/scanner.dart';
 
 import 'file_helpers.dart';
 
@@ -54,13 +56,7 @@ class _UnfinishedFile implements File {
 void main() {
   late Directory tmp;
 
-  setUp(() async {
-    tmp = await Directory.systemTemp.createTemp('cull_test_');
-  });
-
-  tearDown(() async {
-    await tmp.delete(recursive: true);
-  });
+  setUp(() => tmp = tempFolder());
 
   group('CullSession.load', () {
     test('returns empty session when file does not exist', () async {
@@ -319,6 +315,24 @@ void main() {
     });
   });
 
+  test('a folder that is only looked at stays as it is', () async {
+    expect(await CullSession.peek(tmp), isNull);
+    expect(treeOf(tmp), isEmpty);
+    for (final (content, issue) in [
+      ('{"IMG_1":"keep"}', isNull),
+      ('{"IMG_1":"keep","IMG_2":"sk', contains('1 decision was recovered')),
+    ]) {
+      put(tmp, cullSessionFileName, content);
+
+      final session = await CullSession.peek(tmp);
+
+      expect(session!.flags, {'IMG_1': CullFlag.keep});
+      expect(session.loadIssue, issue);
+      expect(treeOf(tmp), {cullSessionFileName: content});
+    }
+
+  });
+
   test('a damaged file that is locked is not copied over and over', () async {
     final file = put(tmp, cullSessionFileName, '{"IMG_1":"keep","IMG_2":"ke');
     if (!lockOrSkip(file)) return;
@@ -364,8 +378,9 @@ void main() {
 
     /// The decisions as this window shows them, and what saves them.
     Future<(Map<String, CullFlag>, SessionWriter)> open() async {
-      final session = await CullSession.load(tmp);
-      return (Map.of(session.flags), SessionWriter(tmp));
+      final writer = SessionWriter(tmp);
+      final session = await writer.load();
+      return (Map.of(session.flags), writer);
     }
 
     test('both keep what they decided', () async {
@@ -423,6 +438,18 @@ void main() {
       expect(await writer.write(flags..['D'] = CullFlag.keep), isTrue);
 
       expect(saved(), {'A': 'keep', 'B': 'keep', 'C': 'skip', 'D': 'keep'});
+    });
+
+    test('a file that the other one just reads is waited for', () async {
+      othersSave({'A': 'keep'});
+      final (flags, writer) = await open();
+      final isClosed = holdOpen(File(p.join(tmp.path, cullSessionFileName)));
+
+      expect(await writer.write(flags..['B'] = CullFlag.skip), isTrue);
+
+      await isClosed;
+      expect(saved(), {'A': 'keep', 'B': 'skip'});
+      expect(treeOf(tmp), hasLength(1));
     });
 
     test('even at the very same moment', () async {
@@ -539,7 +566,7 @@ void main() {
       }
       await saves;
       expect(treeOf(tmp), hasLength(1));
-    });
+    }, skip: Platform.isWindows ? 'Nobody can read it while it is replaced' : null);
 
     test('at the same time leaves one of them, whole', () async {
       for (var round = 0; round < 20; round++) {
@@ -607,6 +634,127 @@ void main() {
       expect(await writer.write(snapshot(2)), isTrue);
     });
 
+    group('knows its folder:', () {
+      late Directory card;
+      late Map<String, CullFlag> flags;
+      late SessionWriter writer;
+
+      /// The photos of a camera. Those of others have the same names.
+      void shootWith(String camera, {int day = 1}) {
+        for (var i = 1; i <= 3; i++) {
+          put(card, 'IMG_$i.ARW', 'photo $i of camera $camera')
+              .setLastModifiedSync(DateTime(2026, 5, day));
+        }
+      }
+
+      Future<void> open() async {
+        final photos = await KnownFolder.of(await scanPhotos(card));
+        writer = SessionWriter(card);
+        flags = Map.of((await writer.load(photos)).flags);
+      }
+
+      Map<String, dynamic>? savedOn(Directory card) {
+        final file = File(p.join(card.path, cullSessionFileName));
+        return file.existsSync()
+            ? jsonDecode(file.readAsStringSync()) as Map<String, dynamic>
+            : null;
+      }
+
+      setUp(() async {
+        card = Directory(p.join(tmp.path, 'NIKON'))..createSync();
+        shootWith('A');
+        put(card, cullSessionFileName, '{"IMG_1":"keep"}');
+        await open();
+      });
+
+      test('another card in the same place gets no decisions', () async {
+        final cardA = card.renameSync('${card.path} A');
+        card.createSync();
+        shootWith('B', day: 2);
+        flags['IMG_2'] = CullFlag.skip;
+        expect(await writer.write(flags), isFalse);
+        expect(savedOn(card), isNull);
+
+        // Not even if somebody has decided on its photos before.
+        put(card, cullSessionFileName, '{"IMG_3":"keep"}');
+        expect(await writer.write(flags), isFalse);
+        expect(savedOn(card), {'IMG_3': 'keep'});
+        expect(treeOf(card), hasLength(4));
+
+        card.deleteSync(recursive: true);
+        cardA.renameSync(card.path);
+        expect(await writer.write(flags), isTrue);
+        expect(savedOn(card), {'IMG_1': 'keep', 'IMG_2': 'skip'});
+      });
+
+      test('nor does one that was partly decided on in the same way',
+          () async {
+        shootWith('B', day: 2);
+        put(card, cullSessionFileName, '{"IMG_1":"keep","IMG_3":"skip"}');
+
+        expect(await writer.write(flags..['IMG_2'] = CullFlag.skip), isFalse);
+
+        expect(savedOn(card), {'IMG_1': 'keep', 'IMG_3': 'skip'});
+      });
+
+      test('nor before anything was decided', () async {
+        File(p.join(card.path, cullSessionFileName)).deleteSync();
+        await open();
+        shootWith('B', day: 2);
+
+        for (final file in [null, '{}', '{"IMG_3":"keep"}']) {
+          if (file != null) put(card, cullSessionFileName, file);
+
+          expect(await writer.write({'IMG_1': CullFlag.skip}), isFalse);
+
+          expect(savedOn(card), file == null ? isNull : jsonDecode(file));
+        }
+      });
+
+      test('photos that were all edited are still the same', () async {
+        shootWith('A, but better', day: 3);
+        expect(await writer.look(), FolderFate.same);
+        flags['IMG_2'] = CullFlag.skip;
+
+        expect(await writer.write(flags), isTrue);
+
+        expect(savedOn(card), {'IMG_1': 'keep', 'IMG_2': 'skip'});
+      });
+
+      test('it tells what has become of it', () async {
+        expect(await writer.look(), FolderFate.same);
+
+        final cardA = card.renameSync('${card.path} A');
+        expect(await writer.look(), FolderFate.notFound);
+        card.createSync();
+        shootWith('B', day: 2);
+        expect(await writer.look(), FolderFate.replaced);
+        expect(
+          await writer.look((path) => p.join(cardA.path, p.basename(path))),
+          FolderFate.same,
+        );
+        expect(treeOf(card), hasLength(3));
+      });
+
+      test('photos that somebody has sorted or decided on, too', () async {
+        // The sort has also changed an id in the file.
+        for (var i = 1; i <= 3; i++) {
+          final photo = File(p.join(card.path, 'IMG_$i.ARW'));
+          Directory(p.join(card.path, 'RAW')).createSync();
+          photo.renameSync(p.join(card.path, 'RAW', 'IMG_$i.ARW'));
+        }
+        put(card, cullSessionFileName, '{"RAW/IMG_1.ARW":"keep"}');
+        flags['IMG_2'] = CullFlag.skip;
+        expect(await writer.write(flags), isTrue);
+        expect(savedOn(card), {'RAW/IMG_1.ARW': 'keep', 'IMG_2': 'skip'});
+
+        shootWith('A');
+        put(card, cullSessionFileName, '{"IMG_1":"skip"}');
+        expect(await writer.write(flags..['IMG_3'] = CullFlag.keep), isTrue);
+        expect(savedOn(card), {'IMG_1': 'skip', 'IMG_3': 'keep'});
+      });
+    });
+
     test('keeps the snapshot it was given', () async {
       final flags = snapshot(1);
       final writing = SessionWriter(tmp).write(flags);
@@ -629,17 +777,84 @@ void main() {
     test('opening the folder again sees every decision made before', () async {
       for (var round = 0; round < 20; round++) {
         final writer = SessionWriter(tmp);
+        await writer.load();
         unawaited(writer.write(snapshot(round)));
         await Future<void>.delayed(Duration.zero);
         unawaited(writer.write(snapshot(round + 100)));
 
-        final reopened = await CullSession.load(tmp);
+        final next = SessionWriter(tmp);
+        final reopened = await next.load();
 
         expect(reopened.flags, snapshot(round + 100));
-        unawaited(writer.write(snapshot(round + 200)));
-        await SessionWriter(tmp).write(snapshot(round + 300));
-        expect(saved(), 'IMG_${round + 300}');
+        await next.write(snapshot(round + 200));
+        expect(saved(), 'IMG_${round + 200}');
       }
+    });
+
+    test('one that is replaced takes nothing away that it has not seen',
+        () async {
+      put(tmp, cullSessionFileName, '{"IMG_1":"keep"}');
+      final last = SessionWriter(tmp);
+      await last.load();
+      put(tmp, cullSessionFileName, '{"IMG_1":"keep","IMG_2":"skip"}');
+      final next = SessionWriter(tmp);
+      final flags = Map.of((await next.load()).flags);
+
+      // A last decision, made while the folder was read again.
+      await last.write({'IMG_1': CullFlag.skip});
+      expect((await CullSession.load(tmp)).flags, {
+        'IMG_1': CullFlag.skip,
+        'IMG_2': CullFlag.skip,
+      });
+
+      // It came after the other one had read the file, which only knows about
+      // that when it is told.
+      await next.write(flags);
+      expect((await CullSession.load(tmp)).flagFor('IMG_1'), CullFlag.skip);
+      next.distrust(['IMG_1']);
+      await next.write(flags);
+      expect((await CullSession.load(tmp)).flagFor('IMG_1'), CullFlag.keep);
+    });
+
+    test('does not touch the file when it says so already', () async {
+      final writer = SessionWriter(tmp);
+      await writer.load();
+      expect(await writer.write({}), isTrue);
+      expect(treeOf(tmp), isEmpty);
+
+      final file = put(tmp, cullSessionFileName, '{ "IMG_1": "keep" }');
+      expect(await writer.write(snapshot(1)), isTrue);
+      expect(file.readAsStringSync(), '{ "IMG_1": "keep" }');
+    });
+
+    test('knows what it has saved under ids that are not valid any more',
+        () async {
+      final writer = SessionWriter(tmp);
+      await writer.load();
+      await writer.write({'IMG_1': CullFlag.keep, 'IMG_2': CullFlag.skip});
+      expect(writer.isOutdated, isFalse);
+      expect(writer.isUnderOldId('IMG_1'), isTrue);
+
+      // Nothing has changed by that.
+      await CullSession.change(tmp, (there) async => there);
+      expect(writer.isOutdated, isFalse);
+
+      await CullSession.change(
+        tmp,
+        (there) async => {for (final id in there.keys) 'RAW/$id': there[id]!},
+      );
+      expect(writer.isOutdated, isTrue);
+      expect(writer.isUnderOldId('IMG_1'), isFalse);
+      expect(SessionWriter(tmp).isOutdated, isFalse);
+
+      await writer.write({'IMG_1': CullFlag.keep, 'IMG_2': CullFlag.keep});
+      expect(writer.isUnderOldId('IMG_1'), isFalse);
+      expect(writer.isUnderOldId('IMG_2'), isTrue);
+      expect((await CullSession.load(tmp)).flags, {
+        'RAW/IMG_1': CullFlag.keep,
+        'RAW/IMG_2': CullFlag.skip,
+        'IMG_2': CullFlag.keep,
+      });
     });
   });
 }

@@ -10,13 +10,7 @@ import 'file_helpers.dart';
 void main() {
   late Directory tmp;
 
-  setUp(() async {
-    tmp = await Directory.systemTemp.createTemp('scanner_test_');
-  });
-
-  tearDown(() async {
-    await tmp.delete(recursive: true);
-  });
+  setUp(() => tmp = tempFolder());
 
   Future<File> createFile(String path, [String content = 'x']) async {
     final f = File(path);
@@ -313,6 +307,26 @@ void main() {
         ]);
       });
 
+      test('nor does a DNG that was made from another RAW', () async {
+        for (final raw in ['NEF', 'ARW', 'raf']) {
+          putAll(['$raw.$raw', '$raw.DNG']);
+        }
+        putAll(['A.JPG', 'A.dng', 'RAW/B.DNG', 'B.ARW']);
+
+        expect(await scan(), [
+          'A: A.dng A.JPG',
+          'ARW: ARW.ARW -',
+          'ARW.DNG: ARW.DNG -',
+          // Which is not to say that a photo changes when others join it.
+          'B: RAW/B.DNG -',
+          'B.ARW: B.ARW -',
+          'NEF: NEF.NEF -',
+          'NEF.DNG: NEF.DNG -',
+          'raf: raf.raf -',
+          'raf.DNG: raf.DNG -',
+        ]);
+      });
+
       test('the plain name goes to the same photo before and after sorting',
           () async {
         putAll(['A.NEF', 'A.DNG', 'A.JPG', 'A.jpeg', 'B.JPG']);
@@ -322,7 +336,7 @@ void main() {
                 if (photo.id == photo.stem) photo.id: raw(photo),
             };
         final before = await plain();
-        expect(before, {'A': 'A.DNG', 'B': 'B.JPG'});
+        expect(before, {'A': 'A.NEF', 'B': 'B.JPG'});
 
         final result = await sortPhotos(input: tmp, output: tmp);
         expect(await plain(), before);
