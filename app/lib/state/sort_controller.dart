@@ -359,7 +359,9 @@ class SortController extends Notifier<SortUiState> {
       state = before.copyWith(phase: SortPhase.idle, undo: null);
       return _refreshPlan();
     }
-    final notice = earlier != null && result.total < earlier.photosLeft
+    final notice = earlier != null &&
+            !result.cancelled &&
+            result.total < earlier.photosLeft
         ? 'Some photos that were still in “${p.basename(input)}” are no longer '
             'there.'
         : null;
