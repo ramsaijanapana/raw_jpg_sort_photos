@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'file_transfer.dart';
+import 'known_folder.dart';
 import 'models.dart';
 import 'path_lock.dart';
 import 'photo_names.dart';
@@ -27,8 +28,8 @@ bool isCullSessionFile(String name) => _sessionFile.hasMatch(name);
 class CullSession {
   final Map<String, CullFlag> _flags;
 
-  /// Set when [load] found a damaged file: a sentence fit to show a person,
-  /// saying what was recovered and where the damaged file was kept.
+  /// Set when the file was damaged: a sentence fit to show a person, saying
+  /// what was recovered and, after [load], where the damaged file was kept.
   final String? loadIssue;
 
   /// Creates a session, copying [initial] so external mutations of the passed
@@ -50,10 +51,17 @@ class CullSession {
   /// is gone. An empty session would replace the file with the next save.
   static Future<CullSession> load(Directory folder) =>
       _inTurn(folder, () async {
-        final session = await _parse(await _read(folder), folder);
-        _lastKnown[_keyOf(folder)] = CullSession(session?._flags);
+        var session = _parse(await _read(folder));
+        if (session?.loadIssue != null) session = await session!._repair(folder);
         return session ?? CullSession();
       });
+
+  /// Looks at the decisions in [folder], where nothing changes by that, not
+  /// even a damaged file. Null when there is no file.
+  ///
+  /// Throws a [FileSystemException] like [load].
+  static Future<CullSession?> peek(Directory folder) =>
+      _inTurn(folder, () async => _parse(await _read(folder)));
 
   static File _fileIn(Directory folder) =>
       File(p.join(folder.path, cullSessionFileName));
@@ -68,8 +76,8 @@ class CullSession {
     }
   }
 
-  /// The decisions in [bytes], which come from the file in [folder].
-  static Future<CullSession?> _parse(Uint8List? bytes, Directory folder) async {
+  /// The decisions in [bytes], which come from a file if there is one.
+  static CullSession? _parse(Uint8List? bytes) {
     if (bytes == null) return null;
     try {
       if (jsonDecode(utf8.decode(bytes)) case final Map<String, dynamic> saved) {
@@ -82,7 +90,7 @@ class CullSession {
     } on FormatException {
       // Damaged, like valid JSON of any other type.
     }
-    return _recover(_fileIn(folder), bytes);
+    return _recover(bytes);
   }
 
   static const _flagsByName = {'keep': CullFlag.keep, 'skip': CullFlag.skip};
@@ -90,9 +98,8 @@ class CullSession {
   static final _decision =
       RegExp(r'"((?:[^"\\]|\\.)*)"\s*:\s*"(keep|skip)"', dotAll: true);
 
-  /// Reads what is left of the damaged [file] and puts it in its place, once a
-  /// copy of the whole file is safe under another name.
-  static Future<CullSession> _recover(File file, Uint8List bytes) async {
+  /// Reads what is left in [bytes], which come from a damaged file.
+  static CullSession _recover(Uint8List bytes) {
     final flags = <String, CullFlag>{};
     final text = utf8.decode(bytes, allowMalformed: true);
     for (final match in _decision.allMatches(text)) {
@@ -112,22 +119,30 @@ class CullSession {
       1 => 'but 1 decision was recovered',
       _ => 'but $count decisions were recovered',
     };
-    final damaged = 'The saved decisions for this folder were damaged, $found.';
+    return CullSession(
+      flags,
+      'The saved decisions for this folder were damaged, $found.',
+    );
+  }
+
+  /// Puts what was recovered from the damaged file in [folder] in its place,
+  /// once a copy of the whole file is safe under another name.
+  Future<CullSession> _repair(Directory folder) async {
     try {
-      final copy = await _copyOf(file);
-      if (await CullSession(flags)._write(file.parent)) {
+      final copy = await _copyOf(_fileIn(folder));
+      if (await _write(folder)) {
         final name = p.basename(copy.path);
         return CullSession(
-          flags,
-          '$damaged The damaged file was kept as $name.',
+          _flags,
+          '$loadIssue The damaged file was kept as $name.',
         );
       }
       // It is still in its place, and would be copied again every time.
-      await copy.delete();
+      await discardFile(copy);
     } on FileSystemException {
       // What was recovered counts all the same.
     }
-    return CullSession(flags, damaged);
+    return this;
   }
 
   static Future<File> _copyOf(File file) async {
@@ -148,41 +163,7 @@ class CullSession {
   /// be written.
   Future<bool> save(Directory folder) {
     final snapshot = CullSession(_flags);
-    return _inTurn(folder, () async {
-      final saved = await snapshot._write(folder);
-      if (saved) _lastKnown[_keyOf(folder)] = snapshot;
-      return saved;
-    });
-  }
-
-  /// Saves what has changed in this session since the app last loaded or saved
-  /// the decisions in [folder].
-  ///
-  /// Whatever else is in the file by now stays. Another window of the app may
-  /// be open on the same folder, or another computer that shares the drive, and
-  /// this session knows nothing of the decisions made there.
-  Future<bool> _writeChanges(Directory folder) async {
-    final known = _lastKnown[_keyOf(folder)] ?? CullSession();
-    var wasDamaged = false;
-    final bool saved;
-    try {
-      saved = await _update(folder, (there) {
-        // What a lost or damaged file does not say is missing, not undecided.
-        // A damaged one stays incomplete when it has been recovered.
-        wasDamaged |= there?.loadIssue != null;
-        final isWhole = there != null && !wasDamaged;
-        final result = CullSession(there?._flags);
-        for (final id in {...known._flags.keys, ..._flags.keys}) {
-          final flag = flagFor(id);
-          if (!isWhole || flag != known.flagFor(id)) result.setFlag(id, flag);
-        }
-        return result;
-      });
-    } on FileSystemException {
-      return false;
-    }
-    if (saved) _lastKnown[_keyOf(folder)] = this;
-    return saved;
+    return _inTurn(folder, () => snapshot._write(folder));
   }
 
   /// Replaces the decisions in [folder] by what [change] makes of them, unless
@@ -191,22 +172,28 @@ class CullSession {
   /// Starts over when somebody else has saved decisions in the meantime. They
   /// would be lost otherwise.
   ///
-  /// Returns false when they could not be written, and throws a
-  /// [FileSystemException] when they cannot be read.
-  static Future<bool> _update(
+  /// Returns whether they could be written, and the [loadIssue] of a file that
+  /// had to be repaired before. Throws a [FileSystemException] when they cannot
+  /// be read.
+  static Future<({bool saved, String? issue})> _update(
     Directory folder,
-    CullSession? Function(CullSession? there) change,
+    Future<CullSession?> Function(CullSession? there) change,
   ) async {
+    String? issue;
     while (true) {
       final before = await _read(folder);
-      final result = change(await _parse(before, folder));
-      if (result == null) return true;
+      final there = _parse(before);
+      final result = await change(there);
+      if (result == null) return (saved: true, issue: issue);
+      if (there?.loadIssue != null) {
+        issue = (await there!._repair(folder)).loadIssue;
+      }
       var isLatest = true;
-      final written = await result._write(
+      final saved = await result._write(
         folder,
         onlyIf: () async => isLatest = _same(before, await _read(folder)),
       );
-      if (written || isLatest) return written;
+      if (saved || isLatest) return (saved: saved, issue: issue);
     }
   }
 
@@ -224,58 +211,50 @@ class CullSession {
       }),
     );
     final unfinished = File(temporaryPath(folder.path));
+    var saved = false;
     try {
       await unfinished.writeAsString(json);
       await flushToDisk(unfinished.path, json.length);
-      if (onlyIf == null || await onlyIf()) {
+      // The file can be open for a moment in another window, or in the program
+      // that backs it up. Somebody may also have saved it after that.
+      saved = await retryWhileInUse(orDenied: true, () async {
+        if (onlyIf != null && !await onlyIf()) return false;
         await unfinished.rename(_fileIn(folder).path);
         return true;
-      }
+      });
     } on FileSystemException {
       // On a drive that is full, write-protected or gone.
     }
-    try {
-      await unfinished.delete();
-    } on FileSystemException {
-      // Never created, or gone with the drive.
-    }
-    return false;
+    if (!saved) await discardFile(unfinished);
+    return saved;
   }
 
-  /// Stores the decisions in [folder] under new ids, if there are any. Then
-  /// [findNewIds] has to give the new id of every photo whose id has changed,
-  /// by the one it had before.
+  /// Makes [change] to the decisions in [folder], of which there are none when
+  /// it has no file. It does not touch the file when nothing changes by that.
   ///
   /// Returns null, or a sentence that says what went wrong. Throws a
   /// [FileSystemException] when the decisions cannot be read.
-  static Future<String?> changeIds(
+  static Future<String?> change(
     Directory folder,
-    Future<Map<String, String>> Function() findNewIds,
+    Future<Map<String, CullFlag>> Function(Map<String, CullFlag> there) change,
   ) =>
       _inTurn(folder, () async {
-        final type = await FileSystemEntity.type(_fileIn(folder).path);
-        if (type == FileSystemEntityType.notFound) return null;
-        final newIds = await findNewIds();
-        if (newIds.isEmpty) return null;
-
-        String? issue;
-        final saved = await _update(folder, (there) {
-          issue ??= there?.loadIssue;
-          final before = there?._flags ?? const {};
-          if (![...newIds.keys, ...newIds.values].any(before.containsKey)) {
-            return null;
-          }
-          final result = CullSession(before);
-          newIds.keys.forEach(result._flags.remove);
-          newIds.forEach((id, newId) {
-            result.setFlag(newId, before[id] ?? CullFlag.undecided);
-          });
-          return result;
+        var isSame = false;
+        final (:saved, :issue) = await _update(folder, (there) async {
+          final before = CullSession(there?._flags);
+          final after = CullSession(await change(before.flags));
+          isSame = after._hasJust(before._flags);
+          return isSame ? null : after;
         });
-        return saved
-            ? issue
-            : 'The decisions on photos that share a name can’t be saved';
+        if (!saved) return 'The decisions on some photos can’t be saved';
+        if (!isSame) _changes[_keyOf(folder)] = _changesIn(folder) + 1;
+        return issue;
       });
+
+  /// Whether this has the decisions [flags] and no others.
+  bool _hasJust(Map<String, CullFlag?> flags) =>
+      flags.length == _flags.length &&
+      _flags.entries.every((entry) => flags[entry.key] == entry.value);
 
   /// Python reads files in an encoding that depends on the system. In ASCII,
   /// they all agree.
@@ -311,29 +290,128 @@ class CullSession {
 /// Decisions that another window or computer has saved in the meantime stay in
 /// the file. Of two on the same photo, the last one counts.
 class SessionWriter {
-  SessionWriter(this.folder);
+  /// Create it before looking for the photos in [folder], see [isOutdated].
+  SessionWriter(this.folder) : _changesBefore = _changesIn(folder);
 
   final Directory folder;
+  final int _changesBefore;
 
+  /// What the file says as far as is known here, from loading or saving it.
+  /// Null for a photo of which that is not known.
+  Map<String, CullFlag?> _known = const {};
+
+  KnownFolder? _photos;
   CullSession? _newest;
   Future<bool>? _waiting;
+
+  /// What was saved here since this is outdated.
+  final _savedLate = <String>{};
+
+  /// Loads the decisions that those to [write] build on.
+  ///
+  /// When the [photos] that are decided on are known, nothing is saved once
+  /// those of another card are in their place.
+  Future<CullSession> load([KnownFolder? photos]) async {
+    final session = await CullSession.load(folder);
+    _known = session.flags;
+    _photos = photos;
+    return session;
+  }
+
+  /// Whether the app has changed the ids in the file since this was created, as
+  /// it does after a sort. Then the photos have to be looked for again.
+  bool get isOutdated => _changesIn(folder) != _changesBefore;
+
+  /// Whether the file has the decision on the photo that went by [id] still, or
+  /// again, under that when the photo goes by another one by now.
+  bool isUnderOldId(String id) => !isOutdated || _savedLate.contains(id);
+
+  /// Makes sure that the decisions on the photos [ids] are written next time,
+  /// whatever the file seems to say. Another writer may not be done yet.
+  void distrust(Iterable<String> ids) =>
+      _known = {..._known, for (final id in ids) id: null};
+
+  /// What has become of the folder since [load]. [placeOf] gives the path that
+  /// a photo should have by now, if the app has moved it.
+  Future<FolderFate> look([String Function(String path)? placeOf]) =>
+      _inTurn(folder, () async {
+        CullSession? there;
+        try {
+          there = CullSession._parse(await CullSession._read(folder));
+        } on FileSystemException {
+          // The photos will tell.
+        }
+        return _fateOf(there, placeOf);
+      });
+
+  Future<FolderFate> _fateOf(
+    CullSession? there, [
+    String Function(String path)? placeOf,
+  ]) async {
+    // Another card hardly has the very same decisions. But somebody can have
+    // edited every single photo.
+    if (_known.isNotEmpty && (there?._hasJust(_known) ?? false)) {
+      return FolderFate.same;
+    }
+    return await _photos?.look(placeOf) ?? FolderFate.same;
+  }
 
   /// Saves [flags]. Completes with true once this snapshot, or a newer one,
   /// is safely on disk, and with false if that failed.
   ///
-  /// [flags] have to build on what was last loaded from the folder: a decision
-  /// from there that is missing in them has been taken back.
+  /// [flags] have to build on what was loaded: a decision from there that is
+  /// missing in them has been taken back.
   Future<bool> write(Map<String, CullFlag> flags) {
     _newest = CullSession(flags);
     return _waiting ??= _inTurn(folder, () {
       _waiting = null;
-      return _newest!._writeChanges(folder);
+      return _writeChanges(_newest!);
     });
+  }
+
+  /// Saves what is not in the file yet, as far as is known. Whatever else is
+  /// in there by now stays: this window knows nothing of it.
+  Future<bool> _writeChanges(CullSession decisions) async {
+    bool isKnown(String id, CullFlag flag) =>
+        flag == (_known.containsKey(id) ? _known[id] : CullFlag.undecided);
+    final written = <String>{};
+    var wasDamaged = false;
+    final bool saved;
+    try {
+      (:saved, issue: _) = await CullSession._update(folder, (there) async {
+        if (await _fateOf(there) == FolderFate.replaced) {
+          throw FileSystemException('Another card is there now', folder.path);
+        }
+        // What a lost or damaged file does not say is missing, not undecided.
+        // A damaged one stays incomplete when it has been recovered.
+        wasDamaged |= there?.loadIssue != null;
+        final isWhole = there != null && !wasDamaged;
+        final result = CullSession(there?._flags);
+        for (final id in {..._known.keys, ...decisions._flags.keys}) {
+          final flag = decisions.flagFor(id);
+          if (isWhole && isKnown(id, flag)) continue;
+          result.setFlag(id, flag);
+          written.add(id);
+        }
+        final isSame = !wasDamaged && result._hasJust(there?._flags ?? const {});
+        return isSame ? null : result;
+      });
+    } on FileSystemException {
+      return false;
+    }
+    if (saved) {
+      _known = decisions._flags;
+      if (isOutdated) _savedLate.addAll(written);
+    }
+    return saved;
   }
 }
 
-/// The decisions of each folder as the app last loaded or saved them.
-final _lastKnown = <String, CullSession>{};
+/// How often the app has changed the ids in each folder. See
+/// [SessionWriter.isOutdated].
+final _changes = <String, int>{};
+
+int _changesIn(Directory folder) => _changes[_keyOf(folder)] ?? 0;
 
 /// The last thing asked for with the decisions of each folder.
 final _lastTurns = <String, Future<void>>{};

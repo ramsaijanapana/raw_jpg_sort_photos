@@ -12,14 +12,9 @@ void main() {
   late Directory src;
   late Directory dest;
 
-  setUp(() async {
-    src = await Directory.systemTemp.createTemp('exporter_src_');
-    dest = await Directory.systemTemp.createTemp('exporter_dest_');
-  });
-
-  tearDown(() async {
-    await src.delete(recursive: true);
-    await dest.delete(recursive: true);
+  setUp(() {
+    src = tempFolder();
+    dest = tempFolder();
   });
 
   Future<File> createFile(String path, [String content = 'data']) async {
@@ -601,7 +596,7 @@ void main() {
         expect(result.copied, inInclusiveRange(1, 2));
         final photos = treeOf(dest).keys.where((name) => name.endsWith('.ARW'));
         expect(photos, hasLength(result.copied));
-      });
+      }, skip: cannotRenameWhileCopying);
 
       test('a destination that cannot be created is an error', () async {
         put(src, 'IMG_1.ARW');

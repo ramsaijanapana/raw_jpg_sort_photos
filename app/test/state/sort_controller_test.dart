@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/core/path_lock.dart';
 import 'package:photo_sorter/services/prefs_service.dart';
 import 'package:photo_sorter/state/sort_controller.dart';
 import 'package:photo_sorter/state/sort_runs.dart';
@@ -562,6 +563,27 @@ void main() {
       await sort().start();
       expect(now().result!.photoCount, 4);
       expect(now().notice, isNull);
+    });
+
+    test('misses no photos when it was stopped before it could look for them',
+        () async {
+      takePairs(2);
+      put(shoot, 'RAW/IMG_1.ARW', 'another photo');
+      await choose();
+      await sort().start();
+      final report = now().result;
+      expect(report!.conflicts, hasLength(2));
+
+      final otherWindow = await PathLock.ofShoot(shoot);
+      final waiting = sort().start(onConflict: ConflictPolicy.keepBoth);
+      sort().cancel();
+      await waiting;
+      otherWindow!.release();
+      expect(now().notice, isNull);
+      expect(now().result, same(report));
+
+      await sort().start(onConflict: ConflictPolicy.keepBoth);
+      expect(now().result!.photoCount, 4);
     });
 
     test('says in plain words that a folder is gone', () async {

@@ -49,6 +49,23 @@ void main() {
         shouldCancel: shouldCancel,
       );
 
+  /// Copies the photos of [card] into the shoot.
+  Future<SortResult> copyIn(
+    Directory card, {
+    void Function(SortProgress)? onProgress,
+  }) =>
+      sortPhotos(
+        input: card,
+        output: shoot,
+        onConflict: ConflictPolicy.keepBoth,
+        onProgress: onProgress,
+      );
+
+  Directory inShoot(String name) => Directory(p.join(shoot.path, name));
+
+  File sessionIn(Directory folder) =>
+      File(p.join(folder.path, cullSessionFileName));
+
   test('two RAW files of one name, through a sort and back', () async {
     put(shoot, 'IMG_1.CR2', 'camera');
     put(shoot, 'IMG_1.DNG', 'converted');
@@ -148,6 +165,397 @@ void main() {
     );
 
     expect((await decisionsIn(shoot))['second card'], CullFlag.keep);
+  });
+
+  test('a JPG whose RAW is gone all of a sudden', () async {
+    for (final name in ['IMG_1', 'IMG_2']) {
+      put(shoot, '$name.ARW', 'raw of $name');
+      put(shoot, '$name.JPG', 'jpg of $name');
+    }
+    await decide(shoot, {
+      'raw of IMG_1': CullFlag.keep,
+      'raw of IMG_2': CullFlag.keep,
+    });
+
+    final result = await sortInPlace(
+      onProgress: (progress) {
+        if (progress.current > 1) return;
+        File(p.join(shoot.path, 'IMG_2.ARW')).deleteSync();
+      },
+    );
+    // Nor is there any reason to forget it when the other one goes later.
+    File(p.join(shoot.path, 'RAW', 'IMG_1.ARW')).deleteSync();
+    await undoSort(result);
+
+    expect(await decisionsIn(shoot), {
+      'jpg of IMG_1': CullFlag.keep,
+      'jpg of IMG_2': CullFlag.keep,
+    });
+  });
+
+  group('in a RAW/ or JPG/ that was reviewed by itself:', () {
+    test('photos that are joined by those of another camera', () async {
+      put(shoot, 'RAW/IMG_1.CR2', 'canon');
+      await decide(inShoot('RAW'), {'canon': CullFlag.keep});
+      // Its name comes first, and so it gets the id that the other one had.
+      put(shoot, 'IMG_1.ARW', 'sony');
+
+      final result = await sortInPlace();
+      expect(result.failures, isEmpty);
+      expect(await decisionsIn(inShoot('RAW')), {
+        'canon': CullFlag.keep,
+        'sony': CullFlag.undecided,
+      });
+
+      expect((await undoSort(result)).failures, isEmpty);
+      expect(await decisionsIn(inShoot('RAW')), {'canon': CullFlag.keep});
+    });
+
+    test('photos that come from the main folder', () async {
+      put(shoot, 'RAW/IMG_1.ARW', 'old raw');
+      put(shoot, 'JPG/IMG_1.JPG', 'old jpg');
+      await decide(inShoot('RAW'), {'old raw': CullFlag.keep});
+      await decide(inShoot('JPG'), {'old jpg': CullFlag.keep});
+      put(shoot, 'IMG_2.ARW', 'new raw');
+      put(shoot, 'IMG_2.JPG', 'new jpg');
+      put(shoot, 'IMG_3.JPG', 'undecided');
+      await decide(shoot, {'new raw': CullFlag.skip});
+
+      await sortInPlace();
+
+      expect(await decisionsIn(inShoot('RAW')), {
+        'old raw': CullFlag.keep,
+        'new raw': CullFlag.skip,
+      });
+      expect(await decisionsIn(inShoot('JPG')), {
+        'old jpg': CullFlag.keep,
+        'new jpg': CullFlag.skip,
+        'undecided': CullFlag.undecided,
+      });
+    });
+
+    test('photos that go back to the main folder', () async {
+      for (var i = 1; i <= 4; i++) {
+        put(shoot, 'IMG_$i.ARW', 'raw $i');
+        put(shoot, 'IMG_$i.JPG', 'jpg $i');
+      }
+      await decide(shoot, {'raw 1': CullFlag.keep});
+      final result = await sortInPlace();
+      await decide(inShoot('RAW'), {
+        // The one that was made on both files counts.
+        'raw 1': CullFlag.skip,
+        'raw 2': CullFlag.skip,
+        'raw 3': CullFlag.keep,
+      });
+      await decide(inShoot('JPG'), {
+        'jpg 3': CullFlag.skip,
+        'jpg 4': CullFlag.keep,
+      });
+
+      await undoSort(result);
+
+      expect(await decisionsIn(shoot), {
+        'raw 1': CullFlag.keep,
+        'raw 2': CullFlag.skip,
+        'raw 3': CullFlag.keep,
+        'raw 4': CullFlag.keep,
+      });
+    });
+
+    test('photos that share a JPG', () async {
+      put(shoot, 'IMG_1.ARW', 'sony');
+      put(shoot, 'IMG_1.CR3', 'canon');
+      put(shoot, 'IMG_1.JPG', 'jpg');
+      await decide(shoot, {'sony': CullFlag.skip});
+      put(shoot, 'JPG/IMG_2.JPG', 'reviewed');
+      await decide(inShoot('JPG'), {'reviewed': CullFlag.keep});
+
+      await sortInPlace();
+
+      expect(await decisionsIn(shoot), {
+        'sony': CullFlag.skip,
+        'canon': CullFlag.undecided,
+        'reviewed': CullFlag.undecided,
+      });
+      expect(await decisionsIn(inShoot('JPG')), {
+        'jpg': CullFlag.skip,
+        'reviewed': CullFlag.keep,
+      });
+    });
+
+    test('no file appears there otherwise', () async {
+      put(shoot, 'RAW/IMG_1.CR2', 'canon');
+      put(shoot, 'IMG_1.ARW', 'sony');
+      await decide(shoot, {'canon': CullFlag.keep, 'sony': CullFlag.skip});
+
+      await sortInPlace();
+
+      expect(sessionIn(inShoot('RAW')).existsSync(), isFalse);
+    });
+  });
+
+  group('a new photo with the name of a deleted one', () {
+    /// A first card, of which only the first photo was kept.
+    Future<void> reviewFirstCard(Directory folder, {String at = ''}) async {
+      put(folder, '${at}IMG_1.ARW', 'first card, 1');
+      await CullSession({
+        'IMG_1': CullFlag.keep,
+        'IMG_2': CullFlag.skip,
+        'IMG_3': CullFlag.skip,
+        'IMG_9': CullFlag.skip,
+      }).save(folder);
+    }
+
+    /// The second one, whose numbers start over.
+    Directory secondCard() {
+      final card = tempFolder();
+      for (var i = 1; i <= 3; i++) {
+        put(card, 'IMG_$i.ARW', 'second card, $i');
+      }
+      return card;
+    }
+
+    const undecided = {
+      'first card, 1': CullFlag.keep,
+      'second card, 1': CullFlag.undecided,
+      'second card, 2': CullFlag.undecided,
+      'second card, 3': CullFlag.undecided,
+    };
+
+    test('is undecided when it was copied', () async {
+      await reviewFirstCard(shoot, at: 'RAW/');
+      await reviewFirstCard(inShoot('RAW'));
+
+      final result = await copyIn(secondCard());
+
+      expect(result.rawCount, 3);
+      expect(await decisionsIn(shoot), undecided);
+      expect(await decisionsIn(inShoot('RAW')), undecided);
+      // What belongs to no photo here may belong to one that comes back.
+      expect(
+        (await CullSession.load(shoot)).flags,
+        containsPair('IMG_9', CullFlag.skip),
+      );
+    });
+
+    test('is undecided when it was exported', () async {
+      final card = secondCard();
+      for (final folder in [shoot, inShoot('RAW')]) {
+        await reviewFirstCard(folder);
+
+        await exportKept(
+          source: card,
+          destination: folder,
+          pairs: await scanPhotos(card),
+          session: CullSession({
+            for (var i = 1; i <= 3; i++) 'IMG_$i': CullFlag.keep,
+          }),
+          includeJpgs: true,
+        );
+
+        expect(await decisionsIn(folder), undecided);
+      }
+    });
+
+    test('is undecided in the shoot around the folder it was exported to',
+        () async {
+      await reviewFirstCard(shoot);
+      final card = secondCard();
+
+      await exportKept(
+        source: card,
+        destination: inShoot('RAW'),
+        pairs: await scanPhotos(card),
+        session: CullSession({'IMG_2': CullFlag.keep}),
+        includeJpgs: true,
+      );
+
+      expect(await decisionsIn(shoot), {
+        'first card, 1': CullFlag.keep,
+        'second card, 2': CullFlag.undecided,
+      });
+    });
+
+    test('keeps what was decided on it while others were still coming',
+        () async {
+      await reviewFirstCard(shoot, at: 'RAW/');
+      final writer = SessionWriter(shoot);
+      final flags = Map.of((await writer.load()).flags);
+
+      await copyIn(
+        secondCard(),
+        onProgress: (progress) {
+          if (progress.current < 3) return;
+          // The person has opened the folder, and photo 2 is there already.
+          flags
+            ..['IMG_2'] = CullFlag.keep
+            ..remove('IMG_9');
+          unawaited(writer.write(flags));
+        },
+      );
+
+      expect(await decisionsIn(shoot), {
+        ...undecided,
+        'second card, 2': CullFlag.keep,
+      });
+      expect((await CullSession.load(shoot)).flags, isNot(contains('IMG_9')));
+    });
+  });
+
+  group('a card that was reviewed', () {
+    late Directory card;
+
+    setUp(() => card = tempFolder());
+
+    test('is copied with its decisions', () async {
+      put(card, 'IMG_1.ARW', 'raw 1');
+      put(card, 'IMG_1.JPG', 'jpg 1');
+      put(card, 'IMG_2.ARW', 'raw 2');
+      put(card, 'IMG_2.DNG', 'converted 2');
+      put(card, 'IMG_3.JPG', 'jpg 3');
+      put(card, 'IMG_4.ARW', 'raw 4');
+      put(shoot, 'RAW/IMG_4.ARW', 'another');
+      final decisions = {
+        'raw 1': CullFlag.keep,
+        'converted 2': CullFlag.skip,
+        'jpg 3': CullFlag.skip,
+        'raw 4': CullFlag.keep,
+      };
+      await decide(card, decisions);
+      final before = treeOf(card);
+
+      final result = await copyIn(card);
+
+      expect(result.failures, isEmpty);
+      expect(await decisionsIn(shoot), {
+        ...decisions,
+        'raw 2': CullFlag.undecided,
+        'another': CullFlag.undecided,
+      });
+      expect(treeOf(card), before);
+    });
+
+    test('decides only on photos here that nobody has decided on', () async {
+      for (var i = 1; i <= 3; i++) {
+        put(card, 'IMG_$i.ARW', 'photo $i');
+      }
+      await copyIn(card);
+      await decide(shoot, {'photo 1': CullFlag.keep});
+      await decide(card, {
+        'photo 1': CullFlag.skip,
+        'photo 2': CullFlag.skip,
+      });
+
+      final again = await copyIn(card);
+
+      expect(again.alreadyThere, 3);
+      expect(await decisionsIn(shoot), {
+        'photo 1': CullFlag.keep,
+        'photo 2': CullFlag.skip,
+        'photo 3': CullFlag.undecided,
+      });
+    });
+
+    test('has them for a JPG that arrives without its RAW, or after it',
+        () async {
+      put(card, 'IMG_1.ARW', 'raw 1');
+      put(card, 'IMG_1.JPG', 'jpg 1');
+      put(card, 'IMG_2.JPG', 'jpg 2');
+      await decide(card, {'raw 1': CullFlag.keep, 'jpg 2': CullFlag.skip});
+      put(shoot, 'RAW/IMG_2.ARW', 'raw 2');
+
+      await copyIn(
+        card,
+        onProgress: (progress) {
+          if (progress.current > 1) return;
+          File(p.join(card.path, 'IMG_1.ARW')).deleteSync();
+        },
+      );
+
+      expect(await decisionsIn(shoot), {
+        'jpg 1': CullFlag.keep,
+        'raw 2': CullFlag.skip,
+      });
+    });
+
+    test('has none for photos of other cameras that share its JPG', () async {
+      put(card, 'IMG_1.CR3', 'canon');
+      put(card, 'IMG_1.NEF', 'nikon');
+      put(card, 'IMG_1.JPG', 'jpg');
+      put(shoot, 'RAW/IMG_1.ARW', 'sony');
+      put(shoot, 'RAW/IMG_1.RAF', 'fuji');
+      await decide(card, {'canon': CullFlag.skip});
+
+      await copyIn(card);
+
+      expect(await decisionsIn(shoot), {
+        'canon': CullFlag.skip,
+        'nikon': CullFlag.undecided,
+        'sony': CullFlag.undecided,
+        'fuji': CullFlag.undecided,
+      });
+    });
+
+    test('has one for one photo when several share its JPG', () async {
+      put(card, 'IMG_1.JPG', 'jpg 1');
+      put(card, 'IMG_2.ARW', 'sony 2');
+      put(card, 'IMG_2.CR3', 'canon 2');
+      await decide(card, {'jpg 1': CullFlag.skip});
+      put(shoot, 'RAW/IMG_1.ARW', 'sony 1');
+      put(shoot, 'RAW/IMG_1.CR3', 'canon 1');
+      put(shoot, 'JPG/IMG_2.JPG', 'jpg 2');
+      await decide(shoot, {'jpg 2': CullFlag.skip});
+
+      await copyIn(card);
+
+      expect(await decisionsIn(shoot), {
+        'sony 1': CullFlag.skip,
+        'canon 1': CullFlag.undecided,
+        'sony 2': CullFlag.skip,
+        'canon 2': CullFlag.undecided,
+      });
+    });
+
+    test('has those that were made while it was copied', () async {
+      put(card, 'IMG_1.ARW', 'photo 1');
+      put(card, 'IMG_2.ARW', 'photo 2');
+
+      await copyIn(
+        card,
+        onProgress: (progress) {
+          if (progress.current == 2) {
+            unawaited(SessionWriter(card).write({'IMG_1': CullFlag.keep}));
+          }
+        },
+      );
+
+      expect(await decisionsIn(shoot), {
+        'photo 1': CullFlag.keep,
+        'photo 2': CullFlag.undecided,
+      });
+    });
+
+    test('is only read, also when its decisions are damaged', () async {
+      put(card, 'IMG_1.ARW', 'photo 1');
+      put(card, 'IMG_2.ARW', 'photo 2');
+      final damaged = put(
+        card,
+        cullSessionFileName,
+        '{"IMG_1":"keep","IMG_2":"sk',
+      );
+      final before = treeOf(card);
+
+      final result = await copyIn(card);
+
+      expect(treeOf(card), before);
+      expect(await decisionsIn(shoot), {
+        'photo 1': CullFlag.keep,
+        'photo 2': CullFlag.undecided,
+      });
+      expect(result.failures.single.path, damaged.path);
+      expect(result.failures.single.reason, contains('1 decision was recovered'));
+      expect(result.rawCount, 2);
+    });
   });
 
   for (final (name, copyInto) in [

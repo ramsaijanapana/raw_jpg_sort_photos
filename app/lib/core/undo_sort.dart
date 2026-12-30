@@ -23,7 +23,11 @@ Future<UndoResult> undoSort(
   final folder = Directory(p.dirname(result.moves.first.from));
   final lock = await PathLock.ofShoot(folder);
   try {
-    final decisions = await DecisionKeeper.of(folder);
+    final sorted = [
+      for (final name in const ['RAW', 'JPG'])
+        Directory(p.join(folder.path, name)),
+    ];
+    final decisions = await DecisionKeeper.of(folder, others: sorted);
 
     final undo = _Undo(folder);
     var current = 0, rawsDone = 0, jpgsDone = 0;
@@ -50,18 +54,19 @@ Future<UndoResult> undoSort(
     }
     await undo.bringNewEdits();
 
-    for (final name in const ['RAW', 'JPG']) {
-      await _removeIfEmpty(Directory(p.join(folder.path, name)));
-    }
+    await Future.wait(sorted.map(_removeIfEmpty));
     return UndoResult(
       restored: undo.done.length,
       sidecarCount: undo.newEdits,
       failures: [
         for (final MapEntry(key: path, value: reason) in undo.problems.entries)
           FileFailure(path: path, reason: reason),
-        ...await decisions.follow([
-          for (final move in undo.done) FileMove(from: move.to, to: move.from),
-        ]),
+        ...await decisions.follow(
+          moved: [
+            for (final move in undo.done)
+              FileMove(from: move.to, to: move.from),
+          ],
+        ),
       ],
     );
   } finally {

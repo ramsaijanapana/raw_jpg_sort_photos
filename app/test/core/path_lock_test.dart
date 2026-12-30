@@ -30,7 +30,13 @@ void main() {
     IOOverrides.global = null;
   });
 
-  tearDownAll(() => temp.deleteSync(recursive: true));
+  tearDownAll(() {
+    try {
+      temp.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Windows keeps the lock file for as long as it is open.
+    }
+  });
 
   setUp(() => folder = tempFolder());
 

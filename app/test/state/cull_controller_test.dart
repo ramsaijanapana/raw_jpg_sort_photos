@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:photo_sorter/core/cull_session.dart';
 import 'package:photo_sorter/core/models.dart';
+import 'package:photo_sorter/core/path_lock.dart';
 import 'package:photo_sorter/core/sorter.dart';
 import 'package:photo_sorter/services/folder_access_service.dart';
 import 'package:photo_sorter/services/prefs_service.dart';
@@ -425,6 +426,104 @@ void main() {
     });
   });
 
+  group('Another card in the same place', () {
+    late Directory cardA;
+
+    /// Three photos with the names that every camera of this model gives them.
+    void shootWith(String camera) {
+      for (var i = 1; i <= 3; i++) {
+        put(shoot, 'DSC0000$i.ARW', 'photo $i of camera $camera');
+      }
+    }
+
+    void changeCards() {
+      cardA = shoot.renameSync('${shoot.path}_A');
+      addTearDown(() => cardA.deleteSync(recursive: true));
+      shootWith('B, which has other photos');
+    }
+
+    setUp(() async {
+      shootWith('A');
+      await cull().openFolder(shoot.path);
+      await cull().setFlagAt(0, CullFlag.skip);
+    });
+
+    test('gets no decision with the next one that is made', () async {
+      changeCards();
+      expect(await cull().isStillThere(), isFalse);
+      await cull().setFlagAt(1, CullFlag.keep);
+      expect(now().saveFailed, isTrue);
+      expect(savedIn(shoot), isEmpty);
+      expect(savedIn(cardA), {'DSC00001': 'skip'});
+    });
+
+    test('nor when the window comes back after saving has failed', () async {
+      final away = shoot.renameSync('${shoot.path}_A');
+      expect(await cull().isStillThere(), isTrue);
+      await cull().setFlagAt(1, CullFlag.keep);
+      expect(now().saveFailed, isTrue);
+      expect(await cull().finishSaving(), isFalse);
+
+      shootWith('B, which has other photos');
+      expect(await cull().finishSaving(), isFalse);
+      expect(savedIn(shoot), isEmpty);
+
+      shoot.deleteSync(recursive: true);
+      away.renameSync(shoot.path);
+      expect(await cull().finishSaving(), isTrue);
+      expect(savedIn(shoot), {'DSC00001': 'skip', 'DSC00002': 'keep'});
+    });
+
+    test('is a new folder when it is read', () async {
+      cull().goto(2);
+      await cull().setFlagAt(2, CullFlag.keep);
+      changeCards();
+      put(shoot, cullSessionFileName, '{"DSC00001":"keep"}');
+      await cull().reload();
+      expect(now().flags, {'DSC00001': CullFlag.keep});
+      expect(shown(), 'DSC00002');
+      expect(now().canUndo, isFalse);
+      expect(now().notice, isNull);
+      expect(await cull().isStillThere(), isTrue);
+      await cull().keep();
+      expect(savedIn(shoot), {'DSC00001': 'keep', 'DSC00002': 'keep'});
+      expect(savedIn(cardA), {'DSC00001': 'skip', 'DSC00003': 'keep'});
+    });
+
+    test('is told of when decisions on the first one get lost', () async {
+      changeCards();
+      final reading = cull().reload();
+      await cull().setFlagAt(1, CullFlag.keep);
+      await reading;
+      expect(now().decidedCount, 0);
+      expect(savedIn(shoot), isEmpty);
+      expect(
+        now().notice,
+        'Your latest decisions in “${p.basename(shoot.path)}” could not be '
+        'saved.',
+      );
+    });
+
+    test('is not suspected when all photos were edited', () async {
+      cull().goto(2);
+      shootWith('A, but with a rating');
+      expect(await cull().isStillThere(), isTrue);
+      await cull().setFlagAt(1, CullFlag.keep);
+      expect(now().saveFailed, isFalse);
+      await cull().reload();
+      expect(shown(), 'DSC00003');
+      expect(now().decidedCount, 2);
+    });
+
+    test('is not suspected when no folder is open', () async {
+      final other = await startApp();
+      expect(
+        await other.read(cullControllerProvider.notifier).isStillThere(),
+        isTrue,
+      );
+    });
+  });
+
   group('Reading the folder again', () {
     test('shows what came in and stays on the photo', () async {
       await open(3);
@@ -487,6 +586,119 @@ void main() {
       expect(await cull().finishSaving(), isTrue);
       expect(savedIn(shoot), hasLength(count));
     });
+
+    test('leaves decisions with their photos when others take over their ids',
+        () async {
+      for (final name in ['IMG_1.CR2', 'IMG_2.CR2', 'IMG_3.CR2']) {
+        put(shoot, name, name);
+      }
+      await cull().openFolder(shoot.path);
+      await cull().setFlagAt(0, CullFlag.skip);
+      await cull().setFlagAt(1, CullFlag.keep);
+      // From another camera. Its name comes first.
+      fill(shoot, 3);
+      await cull().reload();
+      expect(savedIn(shoot), {'IMG_1.CR2': 'skip', 'IMG_2.CR2': 'keep'});
+      expect(now().flags, hasLength(2));
+
+      await cull().undo();
+      expect(shown(), 'IMG_2.CR2');
+      expect(savedIn(shoot), {'IMG_1.CR2': 'skip'});
+    });
+
+    test('leaves no file where nothing was decided', () async {
+      put(shoot, 'IMG_1.CR2');
+      await cull().openFolder(shoot.path);
+      fill(shoot, 1);
+      await cull().reload();
+      expect(namesIn(shoot), ['IMG_1.ARW', 'IMG_1.CR2']);
+    });
+
+    test('knows a JPG again that was joined by its RAW', () async {
+      for (var i = 1; i <= 3; i++) {
+        put(shoot, 'IMG_$i.JPG');
+      }
+      await cull().openFolder(shoot.path);
+      await cull().setFlagAt(1, CullFlag.keep);
+      cull().goto(2);
+      fill(shoot, 3);
+      await cull().reload();
+      expect(shown(), 'IMG_3');
+      await cull().undo();
+      expect(shown(), 'IMG_2');
+      expect(savedIn(shoot), isEmpty);
+    });
+  });
+
+  group('Decisions made elsewhere', () {
+    // By another window, another computer or the Python app.
+    const theirs = {'IMG_1': 'keep', 'IMG_2': 'skip', 'IMG_3': 'keep'};
+
+    void decideElsewhere() =>
+        put(shoot, cullSessionFileName, jsonEncode(theirs));
+
+    /// They have to be in the file, on the screen, and then in the file again.
+    Future<void> expectAll() async {
+      expect(savedIn(shoot), theirs);
+      expect(now().decidedCount, 3);
+      await cull().setFlagAt(3, CullFlag.keep);
+      expect(savedIn(shoot), {...theirs, 'IMG_4': 'keep'});
+    }
+
+    test('count when the folder is read again', () async {
+      await open(5);
+      decideElsewhere();
+      await cull().reload();
+      await expectAll();
+    });
+
+    test('and when it is sorted', () async {
+      await open(5);
+      decideElsewhere();
+      final result = await sortPhotos(input: shoot, output: shoot);
+      await cull().catchUp(shoot.path, moves: result.moves);
+      await expectAll();
+    });
+
+    test('and when a sort is undone', () async {
+      fill(shoot, 5);
+      final result = await sortPhotos(input: shoot, output: shoot);
+      await cull().openFolder(shoot.path);
+      decideElsewhere();
+      await undoSort(result);
+      await cull().catchUp(shoot.path, moves: [
+        for (final move in result.moves)
+          FileMove(from: move.to, to: move.from),
+      ]);
+      await expectAll();
+    });
+
+    test('and when photos are copied into it', () async {
+      await open(5);
+      decideElsewhere();
+      final card = tempFolder();
+      put(card, 'IMG_9.ARW');
+      final result = await sortPhotos(input: card, output: shoot);
+      await cull().catchUp(shoot.path, moves: result.moves);
+      await expectAll();
+    });
+
+    test('but not on a photo that was decided on here since', () async {
+      await open(5, decisions: {'IMG_1': 'keep', 'IMG_2': 'keep'});
+      final file = p.join(shoot.path, cullSessionFileName);
+      final someoneElse = await PathLock.of([file]);
+      final reading = cull().catchUp(shoot.path);
+      await longEnough();
+      // The file is asked for by now. More than once, and back to what it was.
+      unawaited(cull().setFlagAt(0, CullFlag.skip));
+      unawaited(cull().setFlagAt(0, CullFlag.keep));
+      unawaited(cull().setFlagAt(1, CullFlag.undecided));
+      someoneElse!.release();
+      await reading;
+      expect(await cull().finishSaving(), isTrue);
+      expect(savedIn(shoot), {'IMG_1': 'keep'});
+      expect(now().flags, {'IMG_1': CullFlag.keep});
+    });
   });
 
   group('After a sort', () {
@@ -539,6 +751,115 @@ void main() {
       expect(now().saveFailed, isFalse);
       expect(savedIn(shoot), {'IMG_1 (1)': 'keep', 'IMG_2': 'skip'});
       expect((now().keptCount, now().skipCount), (1, 1));
+    });
+
+    /// Brings a photo into the open folder that takes over the id of the one
+    /// there, from a card on which it was decided on like [decisions] say.
+    Future<List<FileMove>> copyClash(Map<String, String> decisions) async {
+      final card = tempFolder();
+      fill(card, 1, decisions: decisions);
+      final result = await sortPhotos(input: card, output: shoot);
+      return result.moves;
+    }
+
+    test('a photo that takes over an id has its own decision', () async {
+      put(shoot, 'RAW/IMG_1.CR2');
+      await cull().openFolder(shoot.path);
+      await cull().keep();
+      await cull().catchUp(
+        shoot.path,
+        moves: await copyClash({'IMG_1': 'skip'}),
+      );
+      const both = {'IMG_1': 'skip', 'RAW/IMG_1.CR2': 'keep'};
+      expect(savedIn(shoot), both);
+      expect((now().keptCount, now().skipCount), (1, 1));
+      // Nothing is left of what this window knew before.
+      await cull().setFlagAt(1, CullFlag.undecided);
+      await cull().undo();
+      expect(savedIn(shoot), both);
+    });
+
+    test('nor does it get one that was made just before that is noticed',
+        () async {
+      put(shoot, 'RAW/IMG_1.CR2');
+      await cull().openFolder(shoot.path);
+      await cull().keep();
+      final moves = await copyClash(const {});
+      // Under the old id of the photo, although the file has the new one.
+      for (final flag in [CullFlag.skip, CullFlag.keep]) {
+        await cull().setFlagAt(0, flag);
+      }
+      await cull().catchUp(shoot.path, moves: moves);
+      expect(savedIn(shoot), {'RAW/IMG_1.CR2': 'keep'});
+      expect(now().flags, {'RAW/IMG_1.CR2': CullFlag.keep});
+    });
+
+    test('a decision that is taken back just then does not come back',
+        () async {
+      put(shoot, 'RAW/IMG_1.CR2');
+      await cull().openFolder(shoot.path);
+      await cull().skip();
+      app.listen(cullControllerProvider.select((s) => s.loading), (_, loading) {
+        if (loading) cull().undo();
+      });
+      await cull().catchUp(shoot.path, moves: await copyClash(const {}));
+      expect(now().decidedCount, 0);
+      expect(savedIn(shoot), isEmpty);
+    });
+
+    test('photos put in by hand before it do not get decisions of others',
+        () async {
+      for (final name in ['IMG_1.CR2', 'IMG_2.CR2', 'IMG_2.NEF']) {
+        put(shoot, name);
+      }
+      await cull().openFolder(shoot.path);
+      expect(now().pairs.map((photo) => photo.id), [
+        'IMG_1',
+        'IMG_2',
+        'IMG_2.NEF',
+      ]);
+      await cull().setFlagAt(0, CullFlag.skip);
+      await cull().setFlagAt(2, CullFlag.keep);
+      fill(shoot, 1);
+      final result = await sortPhotos(input: shoot, output: shoot);
+      await cull().catchUp(shoot.path, moves: result.moves);
+      expect(savedIn(shoot), {
+        'RAW/IMG_1.CR2': 'skip',
+        'RAW/IMG_2.NEF': 'keep',
+      });
+      expect(now().decidedCount, 2);
+    });
+
+    test('photos are known again even if they can’t be read right away',
+        () async {
+      await open(3);
+      await cull().setFlagAt(0, CullFlag.keep);
+      cull().goto(2);
+      final moves = await sort();
+      final away = shoot.renameSync('${shoot.path}_away');
+      await cull().catchUp(shoot.path, moves: moves);
+      expect(now().error, isNotNull);
+      away.renameSync(shoot.path);
+      await cull().reload();
+      expect(shown(), 'IMG_3');
+      await cull().undo();
+      expect(shown(), 'IMG_1 (1)');
+      expect(savedIn(shoot), isEmpty);
+    });
+
+    test('decisions are still there when the file could not be changed',
+        () async {
+      await open(3);
+      await cull().keep();
+      final file = File(p.join(shoot.path, cullSessionFileName));
+      if (!lockOrSkip(file)) return;
+      final moves = await sort();
+      await cull().catchUp(shoot.path, moves: moves);
+      expect(now().flags, {'IMG_1 (1)': CullFlag.keep});
+      expect(now().saveFailed, isTrue);
+      unlock(file);
+      expect(await cull().finishSaving(), isTrue);
+      expect(savedIn(shoot), {'IMG_1 (1)': 'keep'});
     });
 
     test('the folder is known by any name, but others are left alone',

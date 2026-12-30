@@ -6,10 +6,20 @@ import 'package:path/path.dart' as p;
 /// A folder for one test, gone again when the test ends.
 Directory tempFolder([Directory? parent]) {
   final dir = (parent ?? Directory.systemTemp).createTempSync('photo_test_');
-  addTearDown(() {
-    if (dir.existsSync()) dir.deleteSync(recursive: true);
-  });
+  addTearDown(() => _delete(dir));
   return dir;
+}
+
+Future<void> _delete(Directory dir) async {
+  for (var tries = 1; dir.existsSync(); tries++) {
+    try {
+      return dir.deleteSync(recursive: true);
+    } on FileSystemException {
+      // On Windows, a virus scanner can have one of the files open.
+      if (!Platform.isWindows || tries == 30) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
 }
 
 /// Writes [content] to [name] inside [folder], creating subfolders as needed.
@@ -20,6 +30,21 @@ File put(Directory folder, String name, [String? content]) {
   return file;
 }
 
+/// Opens [file] the way another program does that has a look at it, for a fifth
+/// of a second. Completes when it is closed again.
+///
+/// On Windows, nobody can rename, replace or delete it before that.
+Future<void> holdOpen(File file) {
+  final open = file.openSync();
+  return Future.delayed(const Duration(milliseconds: 200), open.close);
+}
+
+/// Why a test cannot play a drive that is unplugged by renaming the folder that
+/// is copied to, or null where it can.
+final cannotRenameWhileCopying = Platform.isWindows
+    ? 'Windows does not rename a folder with a file in it that is open'
+    : null;
+
 /// Every file and link below [folder] with its content, by relative path.
 ///
 /// Links are listed as `-> target`, so that a link that was followed, copied
@@ -27,11 +52,13 @@ File put(Directory folder, String name, [String? content]) {
 Map<String, String> treeOf(Directory folder) => {
       for (final entity in folder.listSync(recursive: true, followLinks: false))
         if (entity is! Directory)
-          p.split(p.relative(entity.path, from: folder.path)).join('/'):
+          _withSlashes(p.relative(entity.path, from: folder.path)):
               entity is Link
-                  ? '-> ${entity.targetSync()}'
+                  ? '-> ${_withSlashes(entity.targetSync())}'
                   : (entity as File).readAsStringSync(),
     };
+
+String _withSlashes(String path) => path.replaceAll(p.separator, '/');
 
 /// Whether [folder] is on a drive that takes `a` and `A` for the same name.
 bool ignoresCase(Directory folder) {
@@ -44,7 +71,8 @@ bool ignoresCase(Directory folder) {
 /// Creates a link, or skips the test where the system does not allow that.
 Link? linkOrSkip(String path, String target) {
   try {
-    return Link(path)..createSync(target);
+    // On Windows, a link with a slash in it leads nowhere.
+    return Link(path)..createSync(target.replaceAll('/', p.separator));
   } on FileSystemException {
     markTestSkipped('This system does not let the test create links');
     return null;

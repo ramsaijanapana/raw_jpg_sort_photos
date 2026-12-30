@@ -205,7 +205,7 @@ void main() {
         expect(result.rawCount, inInclusiveRange(1, 2));
         final photos = treeOf(out).keys.where((name) => name.endsWith('.ARW'));
         expect(photos, hasLength(result.rawCount));
-      });
+      }, skip: gone == 'destination' ? cannotRenameWhileCopying : null);
     }
 
     test('is not taken to hold different photos', () async {

@@ -44,13 +44,12 @@ Future<ExportResult> exportKept({
   try {
     await destination.create(recursive: true);
     final folder = await DestinationFolder.open(destination.path);
-    final decisions = [
-      await DecisionKeeper.of(destination),
-      // What arrives in the RAW/ or JPG/ of a shoot joins the photos there.
-      if (const {'RAW', 'JPG'}
-          .contains(p.basename(destination.path).toUpperCase()))
-        await DecisionKeeper.of(destination.parent),
-    ];
+    // What arrives in the RAW/ or JPG/ of a shoot joins the photos there.
+    final name = p.basename(destination.path).toUpperCase();
+    final shoot =
+        const {'RAW', 'JPG'}.contains(name) ? destination.parent : null;
+    final decisions =
+        await DecisionKeeper.of(destination, others: [?shoot]);
 
     // Photos that share a JPG, such as a CR2 and the DNG made from it, go
     // together: the JPG only once, and all of them under the same number.
@@ -105,16 +104,27 @@ Future<ExportResult> exportKept({
       shouldCancel: shouldCancel,
     );
 
+    final arrived = transfer.filesThat(TransferOutcome.arrived).toList();
+    final decisionProblems = await decisions.follow(
+      copied: [
+        for (final TransferFile(:file, :target) in arrived) ...[
+          FileMove(from: file.path, to: target!),
+          // A drive can also know this folder as "raw", but the shoot does not.
+          if (shoot != null)
+            FileMove(
+              from: file.path,
+              to: p.join(shoot.path, name, p.basename(target)),
+            ),
+        ],
+      ],
+    );
     return ExportResult(
-      copied: transfer.filesThat(TransferOutcome.arrived).length,
+      copied: arrived.length,
       outputPath: destination.path,
       alreadyThere: transfer.filesThat(TransferOutcome.alreadyThere).length,
       renamed:
           photos.where((files) => files.any((file) => file.renamed)).length,
-      failures: [
-        ...transfer.failures,
-        for (final keeper in decisions) ...await keeper.follow(const []),
-      ],
+      failures: [...transfer.failures, ...decisionProblems],
       cancelled: transfer.cancelled,
       stoppedReason: transfer.stoppedReason,
     );
