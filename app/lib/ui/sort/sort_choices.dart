@@ -307,7 +307,9 @@ class _OptionTheme extends StatelessWidget {
                 ?.copyWith(color: AppColors.inkMuted),
           ),
         ),
-        child: child,
+        // When they are locked one by one, the keyboard only goes from one
+        // option to the next, and an arrow key then finds none to choose.
+        child: ExcludeFocus(excluding: !enabled, child: child),
       ),
     );
   }

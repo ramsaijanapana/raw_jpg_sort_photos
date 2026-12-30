@@ -126,6 +126,11 @@ class SortController extends Notifier<SortUiState> {
   bool _cancelRequested = false;
   int _planGeneration = 0;
 
+  /// How often a sort was started or taken back. The windows for choosing a
+  /// folder keep nobody from doing that, and an answer from before would take
+  /// the report and Undo away.
+  int _runGeneration = 0;
+
   /// How [SortUiState.result] came about.
   SortRuns? _runs;
 
@@ -154,11 +159,12 @@ class SortController extends Notifier<SortUiState> {
   /// Takes a folder that was dropped on the window.
   Future<void> dropInput(String path) async {
     if (state.busy) return;
+    final generation = _runGeneration;
+    bool isLate() => generation != _runGeneration || !ref.mounted;
     final checked = await FilePickService.checkFolder(path);
-    if (!ref.mounted) return;
-    if (_accept(checked) == null) return;
+    if (isLate() || _accept(checked) == null) return;
     await ref.read(folderAccessProvider).remember(path);
-    if (ref.mounted) await setInput(path);
+    if (!isLate()) await setInput(path);
   }
 
   /// Sets the folder to sort, remembers it, and starts working out a plan.
@@ -205,17 +211,15 @@ class SortController extends Notifier<SortUiState> {
   /// Lets the person choose a folder. Null when there is nothing to do.
   Future<String?> _pick(String title) async {
     if (state.busy) return null;
+    final generation = _runGeneration;
     final picked =
         await ref.read(filePickServiceProvider).pickDirectory(title: title);
-    return ref.mounted ? _accept(picked) : null;
+    if (generation != _runGeneration || !ref.mounted) return null;
+    return _accept(picked);
   }
 
   /// The folder that was picked, or null, with a notice if it can't be used.
-  ///
-  /// The window for choosing does not keep anyone from using this one, so that
-  /// a sort may have been started in the meantime.
   String? _accept(PickResult picked) {
-    if (state.busy) return null;
     if (picked.warning case final warning?) {
       state = state.copyWith(notice: warning);
     }
@@ -318,6 +322,7 @@ class SortController extends Notifier<SortUiState> {
     if (state.busy || input == null) return;
 
     _cancelRequested = false;
+    _runGeneration++;
     // A plan still being worked out would describe files on the move.
     _planGeneration++;
     final before = state.copyWith(planning: false, notice: null);
@@ -390,6 +395,7 @@ class SortController extends Notifier<SortUiState> {
     final result = state.result;
     if (state.busy || result == null || !result.canUndo) return;
 
+    _runGeneration++;
     final before = state.copyWith(notice: null);
     state = before.copyWith(phase: SortPhase.undoing, progress: null);
     final UndoResult undo;
@@ -430,9 +436,13 @@ class SortController extends Notifier<SortUiState> {
         if (ref.mounted) state = state.copyWith(progress: progress);
       });
 
+  /// Completes once Review knows where the last sort has put the photos.
+  Future<void> get toldReview => _toldReview;
+  Future<void> _toldReview = Future.value();
+
   /// Review may show some of the photos that were moved, or the folder that
   /// they were copied to.
-  Future<void> _tellReview(List<FileMove> moves) => ref
+  Future<void> _tellReview(List<FileMove> moves) => _toldReview = ref
       .read(cullControllerProvider.notifier)
       .catchUp(state.outputPath ?? state.inputPath!, moves: moves);
 }

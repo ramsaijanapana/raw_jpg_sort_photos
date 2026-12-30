@@ -16,13 +16,25 @@ class FilePickService {
 
   final FolderAccessService? access;
 
+  final _sinceRequest = Stopwatch();
+
   /// Prompts the user to choose a directory.
   ///
   /// Returns a [PickResult] with [path] set on success, or [warning] set if
   /// the picked path is not accessible (e.g., an Android SAF `content://` URI
   /// or a folder that cannot be listed). Both are null when the person closes
-  /// the dialog.
+  /// the dialog, and at once when this is the second click of a double click.
   Future<PickResult> pickDirectory({String? title}) async {
+    // No longer than that, or a window that got lost behind others would keep
+    // the person from choosing.
+    if (_sinceRequest.isRunning &&
+        _sinceRequest.elapsed < const Duration(seconds: 1)) {
+      return (path: null, warning: null);
+    }
+    _sinceRequest
+      ..reset()
+      ..start();
+
     final access = this.access;
     final String? picked;
     try {

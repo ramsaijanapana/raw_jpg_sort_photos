@@ -15,6 +15,7 @@ import 'details_bar.dart';
 import 'export_dialog.dart';
 import 'filmstrip.dart';
 import 'folder_menu.dart';
+import 'photo_announcer.dart';
 import 'review_messages.dart';
 import 'review_shortcuts.dart';
 import 'review_state.dart';
@@ -103,17 +104,24 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Would seem to be about the next folder, however that came to be open.
+    ref.listen(cullControllerProvider.select((s) => s.dir?.path), (_, _) {
+      if (_warning != null) setState(() => _warning = null);
+    });
     final photos = ref.watch(cullControllerProvider.select((s) => s.pairs));
     return FolderDropTarget(
       message: 'Drop a folder to review its photos',
       onFolder: _drop,
       enabled: widget.active && (ModalRoute.isCurrentOf(context) ?? true),
-      child: Material(
-        color: AppColors.base,
-        child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) =>
-                _screen(context, photos, constraints.biggest),
+      child: PhotoAnnouncer(
+        active: widget.active,
+        child: Material(
+          color: AppColors.base,
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) =>
+                  _screen(context, photos, constraints.biggest),
+            ),
           ),
         ),
       ),

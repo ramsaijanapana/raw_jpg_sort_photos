@@ -22,6 +22,7 @@ import 'sort_support.dart';
 class _EndlessExport extends ExportController {
   @override
   Future<void> run({
+    required String folder,
     required String destination,
     required bool includeJpgs,
     required bool includeSidecars,

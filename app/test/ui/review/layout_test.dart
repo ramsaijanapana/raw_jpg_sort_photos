@@ -12,6 +12,7 @@ import 'package:photo_sorter/state/cull_controller.dart';
 import 'package:photo_sorter/ui/review/contact_sheet.dart';
 import 'package:photo_sorter/ui/review/review_screen.dart';
 import 'package:photo_sorter/ui/review/stage.dart';
+import 'package:photo_sorter/ui/theme.dart';
 import 'package:photo_sorter/ui/widgets/key_cap.dart';
 
 import 'harness.dart';
@@ -252,6 +253,7 @@ void main() {
 
     await tap(find.textContaining('Export'));
     expect(find.byType(Dialog), findsOneWidget);
+    await tester.pump(doubleClickTime);
     await review.press(LogicalKeyboardKey.escape);
 
     await tap(find.byTooltip(review.state.dir!.path));
@@ -290,6 +292,42 @@ void main() {
     expect(tester.state(find.byType(ContactSheet)), same(sheet));
     expect(position().pixels, greaterThan(100));
     expect(find.textContaining('photos are decided'), findsNothing);
+  });
+
+  testWidgets('turning the phone while a menu is open leaves the choice',
+      (tester) async {
+    final earlier = makeShoot(2);
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(9),
+      size: _phones.last,
+      prefs: {
+        'recentCullDirs': [earlier.path],
+      },
+    );
+    Future<void> choose(String menu, String choice, {required Size on}) async {
+      await tester.tap(find.byTooltip(menu));
+      await review.settle();
+      tester.view.physicalSize = on;
+      await review.settle();
+      await tester.tap(find.text(choice).last);
+      await review.settle();
+    }
+
+    await choose(
+      review.state.dir!.path,
+      p.basename(earlier.path),
+      on: _phonesSideways.last,
+    );
+    await review.opened(earlier);
+    expect(review.state.dir!.path, earlier.path);
+    await choose(
+      'Choose which photos to show',
+      'To decide',
+      on: _phones.last,
+    );
+    expect(review.state.filter, CullFilter.undecided);
   });
 
   testWidgets('phone: messages leave room for the photo and can all be read',

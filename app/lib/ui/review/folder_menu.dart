@@ -36,11 +36,10 @@ class FolderMenu extends ConsumerWidget {
     return Semantics(
       container: true,
       button: true,
-      child: PopupMenuButton<VoidCallback>(
+      child: PopupMenuButton<void>(
         tooltip: path,
         position: PopupMenuPosition.under,
         constraints: const BoxConstraints(minWidth: 240, maxWidth: 360),
-        onSelected: (action) => action(),
         itemBuilder: (context) => _items(context, ref, path),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 44),
@@ -73,7 +72,7 @@ class FolderMenu extends ConsumerWidget {
     );
   }
 
-  List<PopupMenuEntry<VoidCallback>> _items(
+  List<PopupMenuEntry<void>> _items(
     BuildContext context,
     WidgetRef ref,
     String path,
@@ -82,13 +81,15 @@ class FolderMenu extends ConsumerWidget {
     final others = otherRecentFolders(ref.read(prefsServiceProvider), path);
     final messenger = ScaffoldMessenger.of(context);
 
-    PopupMenuItem<VoidCallback> item(
+    PopupMenuItem<void> item(
       IconData icon,
       Widget label,
       VoidCallback action,
     ) =>
         PopupMenuItem(
-          value: action,
+          // The menu itself would not tell a button that is gone, which it can
+          // be once the phone has been turned.
+          onTap: action,
           labelTextStyle:
               WidgetStatePropertyAll(Theme.of(context).textTheme.bodyMedium),
           child: Row(

@@ -19,11 +19,12 @@ void main() {
   Future<void> throughAll(
     WidgetTester tester,
     Size size,
-    Future<void> Function(String situation) check,
-  ) async {
+    Future<void> Function(String situation) check, {
+    bool alsoTall = true,
+  }) async {
     final container = await pumpApp(tester, sort: const SortUiState());
     for (final MapEntry(:key, :value) in situations.entries) {
-      for (final height in [size.height, _tall]) {
+      for (final height in [size.height, if (alsoTall) _tall]) {
         resizeWindow(tester, Size(size.width, height));
         fakeSortOf(container).show(value);
         // Not until everything settles: the bar of a sort that is getting ready
@@ -50,6 +51,11 @@ void main() {
       final text = paragraph.text.toPlainText();
       final reason = '"$text" when $situation';
       expect(paragraph.didExceedMaxLines, isFalse, reason: reason);
+      expect(
+        paragraph.getMaxIntrinsicHeight(paragraph.size.width),
+        lessThanOrEqualTo(paragraph.size.height + 0.01),
+        reason: reason,
+      );
       // In very large letters, a file name can be wider than the window.
       if (paragraph.textScaler.scale(1) > 1.3 && text.contains('.json')) {
         continue;
@@ -82,6 +88,18 @@ void main() {
       });
     }
   }
+
+  testWidgets('large text fits a low phone on its side, between the bars of '
+      'the system', (tester) async {
+    tester.view.padding = const FakeViewPadding(left: 24, top: 24, bottom: 24);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await throughAll(tester, const Size(740, 360), alsoTall: false,
+        (situation) async {
+      expect(tester.takeException(), isNull, reason: situation);
+      expectWholeTexts(tester, situation);
+    });
+  });
 
   testWidgets('on a phone, everything to tap is large enough and has a name',
       (tester) async {

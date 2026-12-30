@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/cull_controller.dart';
 import '../theme.dart';
+import '../widgets/app_dialog.dart';
 import '../widgets/key_cap.dart';
 
 /// Everything a key can do on the Review screen.
@@ -265,9 +266,9 @@ class _ReviewKeyboardState extends ConsumerState<ReviewKeyboard> {
 
 /// Shows the keys that work in [layout].
 Future<void> showReviewShortcuts(BuildContext context, ReviewLayout layout) =>
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
+    showAppDialog(
+      context,
+      (context) => AlertDialog(
         scrollable: true,
         title: const Text('Keyboard shortcuts'),
         content: _ShortcutList(reviewShortcuts(layout)),

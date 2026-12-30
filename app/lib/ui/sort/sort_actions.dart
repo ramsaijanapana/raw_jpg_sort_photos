@@ -161,13 +161,28 @@ class NextSteps extends ConsumerWidget {
 
 /// Hands the sorted folder over to the other screen.
 Future<void> _review(BuildContext context, WidgetRef ref, String path) async {
-  final open = ref.read(cullControllerProvider).dir?.path;
-  // Review has kept up with the sort if it has the folder open.
-  if (open == null || !p.equals(open, path)) {
-    if (!await mayGiveUpDecisions(context, ref) || !context.mounted) return;
-    unawaited(ref.read(cullControllerProvider.notifier).openFolder(path));
+  void show() => ref.read(shellTabProvider.notifier).show(ShellTab.review);
+  bool isOpen() {
+    final dir = ref.read(cullControllerProvider).dir;
+    return dir != null && p.equals(dir.path, path);
   }
-  ref.read(shellTabProvider.notifier).show(ShellTab.review);
+
+  bool isReading() => ref.read(cullControllerProvider).loading;
+
+  if (isOpen()) {
+    show();
+    if (!isReading()) return;
+    // Either Review is finding out where the sort has put the photos, which
+    // nothing else could tell it, or another folder is about to be opened.
+    await ref
+        .read(sortControllerProvider.notifier)
+        .toldReview
+        .timeout(const Duration(seconds: 3), onTimeout: () {});
+    if (!context.mounted || isOpen() && !isReading()) return;
+  }
+  if (!await mayGiveUpDecisions(context, ref) || !context.mounted) return;
+  unawaited(ref.read(cullControllerProvider.notifier).openFolder(path));
+  show();
 }
 
 class _StepTile extends StatelessWidget {
