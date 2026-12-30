@@ -145,7 +145,8 @@ class ReviewTester {
   /// [inApp] is set.
   ///
   /// Previews stay forever unread unless [previews] answers for a path,
-  /// because files can't be read in the fake time of a widget test.
+  /// because files can't be read in the fake time of a widget test. All photos
+  /// have the same [exposure] unless [details] answers.
   static Future<ReviewTester> pump(
     WidgetTester tester, {
     bool inApp = false,
@@ -155,6 +156,7 @@ class ReviewTester {
     double pixelRatio = 1,
     Map<String, Object> prefs = const {},
     FutureOr<PreviewData?> Function(String path)? previews,
+    FutureOr<ExifSummary?> Function(String path)? details,
     List<Override> overrides = const [],
   }) async {
     tester.view
@@ -181,7 +183,9 @@ class ReviewTester {
               ? Completer<PreviewData?>().future
               : previews(path),
         ),
-        exifProvider.overrideWith((_, _) => exposure),
+        exifProvider.overrideWith(
+          (_, path) => details == null ? exposure : details(path),
+        ),
         ...overrides,
       ],
     );

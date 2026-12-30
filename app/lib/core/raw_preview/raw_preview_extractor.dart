@@ -90,12 +90,12 @@ Uint8List? findJpgThumbnail(ByteSource source, {required int minSize}) {
   // Cameras store photos lying down. One that stands was turned by other
   // software, which may have left the smaller version as it was.
   if (photo == null || photo.height > photo.width) return null;
-  final orientation = photo.exif?.orientation;
+  final orientation = photo.orientation;
 
   /// Whether [small] still looks like the photo: turned the same way, not from
   /// before it was cropped, and without black bars.
   bool matches(JpegHeader small) {
-    final own = small.exif?.orientation;
+    final own = small.orientation;
     final shape = photo.width / photo.height;
     return (own == null || own == (orientation ?? 1)) &&
         (small.width / small.height / shape - 1).abs() < 0.02;
@@ -138,9 +138,9 @@ List<_Jpeg> _displayable(ByteSource source, Iterable<ByteRange> ranges) => [
 /// Reads [jpeg], adding the [orientation] of the photo unless it has one.
 Uint8List? _read(ByteSource source, _Jpeg? jpeg, int? orientation) {
   if (jpeg == null) return null;
-  final bytes = source.read(jpeg.range.offset, jpeg.range.length)!;
+  final bytes = withEnd(source.read(jpeg.range.offset, jpeg.range.length)!);
   final header = jpeg.header;
-  if (orientation == null || header.exif?.orientation != null) return bytes;
+  if (orientation == null || header.orientation != null) return bytes;
   // From 5 on it means a quarter turn. A preview that is taller than wide has
   // had that already.
   final isTurned = orientation >= 5 && header.height > header.width;

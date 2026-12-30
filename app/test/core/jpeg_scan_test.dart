@@ -6,6 +6,18 @@ import 'package:photo_sorter/core/raw_preview/jpeg_scan.dart';
 
 import 'raw_files.dart';
 
+/// Bytes that keep count of how often somebody looks at them.
+class CountingSource extends MemorySource {
+  CountingSource(super.bytes);
+  int looks = 0;
+
+  @override
+  Uint8List? read(int offset, int count) {
+    looks++;
+    return super.read(offset, count);
+  }
+}
+
 void main() {
   group('findJpegs', () {
     /// The JPEGs found in [parts] put together.
@@ -85,13 +97,70 @@ void main() {
 
     test('finds a JPEG that lies across the pieces it reads', () {
       final one = jpeg(medium);
-      for (var gap = 262144 - one.length - 2; gap <= 262146; gap += 13) {
-        final bytes = joined([filler(gap), one, filler(9)]);
+      for (var gap = 0; gap < 22000; gap++) {
+        final bytes = filler(gap + one.length + 9)..setAll(gap, one);
         expect(
           findJpegs(FileSource(CountingFile(bytes))),
           [(offset: gap, length: one.length)],
         );
       }
+      // The same for the end marker behind the picture data.
+      for (var data = 900; data < 1100; data++) {
+        final one = jpeg(medium, data: data);
+        expect(
+          findJpegs(FileSource(CountingFile(one))),
+          [(offset: 0, length: one.length)],
+        );
+      }
+    });
+  });
+
+  group('a file that was made to be slow, or was overwritten,', () {
+    final padding = Uint8List(300000)..fillRange(0, 300000, 0xFF);
+
+    test('is given up on when there is nothing but padding', () {
+      final source = CountingSource(joined([[0xFF, 0xD8], padding]));
+      expect(JpegHeader.read(source, (offset: 0, length: source.length)), isNull);
+      expect(source.looks, lessThan(3000));
+    });
+
+    test('is searched in a time that depends on its size only', () {
+      for (final (what, bytes) in [
+        ('empty JPEGs', joined(List.filled(50000, [0xFF, 0xD8, 0xFF, 0xD9]))),
+        ('starts', joined(List.filled(50000, [0xFF, 0xD8, 0xFF, 0xE0, 0, 6]))),
+        (
+          'starts that all lead into the same padding',
+          joined([
+            for (var i = 0; i < 5000; i++)
+              [0xFF, 0xD8, 0xFF, 0xE1, ...u16(30000 - i * 6)],
+            padding,
+          ]),
+        ),
+      ]) {
+        final source = CountingSource(bytes);
+        expect(findJpegs(source).length, lessThan(2000), reason: what);
+        expect(source.looks, lessThan(20 * bytes.length), reason: what);
+        final file = CountingFile(bytes);
+        findJpegs(FileSource(file));
+        expect(file.bytesRead, lessThan(20 * bytes.length), reason: what);
+      }
+    });
+
+    test('is not taken for a photo that is turned, a million times over', () {
+      const count = 2700;
+      List<int> directory(List<int> field) =>
+          [...u16(count), for (var i = 0; i < count; i++) ...field];
+      final main = directory([
+        ...[0x87, 0x69, 0, 4, 0, 0, 0, 1], // Where the exposure details are.
+        ...u32(8 + 2 + count * 12),
+      ]);
+      final details = directory([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0]);
+      final exif = joined(['MM\x00\x2A'.codeUnits, u32(8), main, details]);
+      final source = CountingSource(jpeg(full, exif: exif));
+      final header =
+          JpegHeader.read(source, (offset: 0, length: source.length))!;
+      expect(header.orientation, isNull);
+      expect(source.looks, lessThan(10000));
     });
   });
 
@@ -147,6 +216,30 @@ void main() {
         expect(turned.sublist(turned.length - plain.length + 2),
             plain.sublist(2));
       }
+    });
+  });
+
+  group('withEnd', () {
+    final whole = jpeg(full);
+
+    test('returns the very same bytes when nothing is missing', () {
+      for (final behind in [0x00, 0xFF]) {
+        for (final length in [0, 1, 2, 5000]) {
+          final bytes = joined([whole, List.filled(length, behind)]);
+          expect(withEnd(bytes), same(bytes), reason: '$length of $behind');
+        }
+      }
+    });
+
+    test('adds the marker that is missing and changes nothing else', () {
+      // The last one of these ends with half of the marker.
+      for (final lost in [2, 100, 1]) {
+        final cut = Uint8List.sublistView(whole, 0, whole.length - lost);
+        for (final filled in [cut, joined([cut, Uint8List(100000)])]) {
+          expect(withEnd(filled), joined([filled, const [0xFF, 0xD9]]));
+        }
+      }
+      expect(withEnd(Uint8List(0)), [0xFF, 0xD9]);
     });
   });
 }

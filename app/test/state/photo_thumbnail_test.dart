@@ -118,6 +118,9 @@ void main() {
 
   final stored = grayJpeg(512, 384, cornered);
 
+  /// Breaks off before the picture itself, right behind its size.
+  final noPicture = Uint8List.sublistView(stored, 0, 120);
+
   group('a thumbnail', () {
     test('has the shape of the photo and stands upright', () async {
       for (final (orientation, size, corner) in [
@@ -161,10 +164,9 @@ void main() {
 
     test('comes from the JPG when the RAW is of no help', () async {
       final square = grayJpeg(400, 400, cornered);
-      final cut = Uint8List.sublistView(stored, 0, 200);
       for (final (name, raw) in [
         ('no preview', filler(3000)),
-        ('a preview that cannot be decoded', rawWith(cut)),
+        ('a preview that cannot be decoded', rawWith(noPicture)),
         ('no such file', null),
       ]) {
         final pair = photo(name: name, raw: raw, jpg: square);
@@ -189,12 +191,25 @@ void main() {
 
     test('comes from all of a JPG when its smaller version cannot be decoded',
         () async {
-      final cut = Uint8List.sublistView(stored, 0, 200);
       final whole = grayJpeg(2048, 1536, cornered);
-      final jpg = cameraJpg(whole, [(smallerVersion, cut)]);
+      final jpg = cameraJpg(whole, [(smallerVersion, noPicture)]);
       final image = await load(photo(jpg: jpg));
       expect(sizeOf(image), (256, 192));
       expect(await whiteCorner(image), 'top left');
+    });
+
+    test('comes from what there is of a JPG that was not copied to its end',
+        () async {
+      final whole = grayJpeg(2048, 1536, cornered);
+      for (final (name, kept) in [
+        ('all but its end', whole.length - 2),
+        ('half of it', whole.length ~/ 2),
+      ]) {
+        final cut = Uint8List.sublistView(whole, 0, kept);
+        final image = await load(photo(name: name, jpg: cut));
+        expect(sizeOf(image), (256, 192), reason: name);
+        expect(await whiteCorner(image), contains('top left'), reason: name);
+      }
     });
 
     test('that cannot be made is an error, and stays one', () async {

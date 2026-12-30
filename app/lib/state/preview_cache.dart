@@ -176,7 +176,7 @@ class PreviewRepository {
     );
     if (header != null) {
       return PreviewData(
-        bytes: bytes,
+        bytes: withEnd(bytes),
         width: header.displayWidth,
         height: header.displayHeight,
       );
@@ -215,12 +215,17 @@ class PreviewRepository {
     }
   }
 
+  /// Gives back the memory that the remembered previews take up. They are read
+  /// again when they are needed.
+  void releaseMemory() => _cache = _emptyCache();
+
   /// Forgets everything. Called when another folder is opened, because a
   /// different card can hold different photos under the very same paths.
   void clear() {
     _cache = _emptyCache();
     _running = {};
-    _thumbnails = _ThumbnailQueue();
+    _thumbnails = _LoadQueue(_maxThumbnails);
+    _exposures = _LoadQueue(_maxExposures);
     try {
       PaintingBinding.instance.imageCache
         ..clear()
@@ -256,9 +261,40 @@ final previewProvider = FutureProvider.autoDispose.family<PreviewData?, String>(
 
 /// Exposure details for the RAW or JPG file at a path. Pass
 /// [PhotoPair.primary]'s path. Null when there are none.
+///
+/// Only two are read at a time, the most recently requested first, and only
+/// while somebody waits for them.
 final exifProvider = FutureProvider.autoDispose.family<ExifSummary?, String>(
-  (ref, path) => readExif(File(path)),
+  (ref, path) {
+    final exposure = _Exposure(ref, path);
+    _exposures.add(exposure);
+    // Its turn may have passed while nobody was waiting.
+    ref.onResume(() => _exposures.add(exposure));
+    return exposure.summary;
+  },
 );
+
+/// Reads the exposure of one photo, once its turn has come.
+class _Exposure implements _Load {
+  _Exposure(this._ref, this._path);
+
+  final Ref _ref;
+  final String _path;
+  final _summary = Completer<ExifSummary?>();
+  bool _started = false;
+
+  Future<ExifSummary?> get summary => _summary.future;
+
+  @override
+  bool get isWanted => !_started && _ref.mounted && !_ref.isPaused;
+
+  @override
+  Future<void> load() {
+    _started = true;
+    _summary.complete(readExif(File(_path)));
+    return summary;
+  }
+}
 
 /// A filmstrip or contact sheet thumbnail: `Image(image: PhotoThumbnail(p))`.
 ///
@@ -282,7 +318,7 @@ class PhotoThumbnail extends ImageProvider<PhotoThumbnail> {
 
   /// Changes with [PreviewRepository.clear], which makes this a different
   /// thumbnail even when the paths are the same.
-  final _ThumbnailQueue _queue;
+  final _LoadQueue _queue;
 
   @override
   Future<PhotoThumbnail> obtainKey(ImageConfiguration configuration) =>
@@ -313,7 +349,13 @@ class PhotoThumbnail extends ImageProvider<PhotoThumbnail> {
       }
     }
     if (jpg == null) throw StateError('No thumbnail in $raw');
-    return _decode(await ui.ImmutableBuffer.fromFilePath(jpg), decode);
+    try {
+      return await _decode(await ui.ImmutableBuffer.fromFilePath(jpg), decode);
+    } catch (_) {
+      // Its end may be missing, which is no reason to show nothing.
+      final bytes = withEnd(await PreviewRepository._all(File(jpg)));
+      return _decode(await ui.ImmutableBuffer.fromUint8List(bytes), decode);
+    }
   }
 
   Future<ui.Image> _decode(
@@ -346,7 +388,7 @@ class PhotoThumbnail extends ImageProvider<PhotoThumbnail> {
 }
 
 /// Hands one thumbnail to the widgets that show it, once its turn has come.
-class _ThumbnailCompleter extends ImageStreamCompleter {
+class _ThumbnailCompleter extends ImageStreamCompleter implements _Load {
   _ThumbnailCompleter(this._thumbnail, this._decode) {
     // A photo without a thumbnail is nothing to alert a developer to. Without
     // this it would be, when nobody looks at it any more.
@@ -363,7 +405,7 @@ class _ThumbnailCompleter extends ImageStreamCompleter {
   bool _started = false;
   bool _disposed = false;
 
-  /// Whether it is still to be loaded and there is a widget waiting for it.
+  @override
   bool get isWanted => !_started && _viewers > 0;
 
   @override
@@ -389,6 +431,7 @@ class _ThumbnailCompleter extends ImageStreamCompleter {
     super.onDisposed();
   }
 
+  @override
   Future<void> load() async {
     _started = true;
     try {
@@ -416,26 +459,34 @@ class _ThumbnailCompleter extends ImageStreamCompleter {
   }
 }
 
-/// Decides which thumbnail loads next.
+/// What waits for its turn in a [_LoadQueue].
+abstract interface class _Load {
+  /// Whether it is still to be loaded and somebody is waiting for it.
+  bool get isWanted;
+
+  Future<void> load();
+}
+
+/// Decides what loads next.
 ///
 /// Racing through thousands of photos asks for far more than can be loaded in
 /// that time. What was asked for last is what is on screen now, so it goes
 /// first, and what has left the screen is not loaded at all.
-class _ThumbnailQueue {
-  /// With more, the large photo beside a filmstrip takes longer to appear,
-  /// because both need the same processor cores. The filmstrip gains little.
-  static const _maxLoads = 4;
+class _LoadQueue {
+  _LoadQueue(this._maxLoads);
+
+  final int _maxLoads;
 
   /// The next one first.
-  final _waiting = <_ThumbnailCompleter>[];
+  final _waiting = <_Load>[];
 
   /// Asked for just now, in the order in which they are on screen.
-  final _arrived = <_ThumbnailCompleter>[];
+  final _arrived = <_Load>[];
   int _loads = 0;
 
-  void add(_ThumbnailCompleter thumbnail) {
+  void add(_Load load) {
     if (_arrived.isEmpty) scheduleMicrotask(_admit);
-    _arrived.add(thumbnail);
+    _arrived.add(load);
   }
 
   void _admit() {
@@ -449,12 +500,22 @@ class _ThumbnailQueue {
       final next = _waiting.removeAt(0);
       if (!next.isWanted) continue;
       _loads++;
+      // What goes wrong is a matter for those who wait for it.
       next.load().whenComplete(() {
         _loads--;
         _loadNext();
-      });
+      }).ignore();
     }
   }
 }
 
-var _thumbnails = _ThumbnailQueue();
+/// With more, the large photo beside a filmstrip takes longer to appear,
+/// because both need the same processor cores. The filmstrip gains little.
+const _maxThumbnails = 4;
+
+/// Every read waits for the drive in an isolate of its own. When too many of
+/// them wait, the window stops responding.
+const _maxExposures = 2;
+
+var _thumbnails = _LoadQueue(_maxThumbnails);
+var _exposures = _LoadQueue(_maxExposures);

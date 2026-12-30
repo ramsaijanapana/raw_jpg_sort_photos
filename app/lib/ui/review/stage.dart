@@ -36,7 +36,8 @@ class Stage extends ConsumerStatefulWidget {
   ConsumerState<Stage> createState() => StageState();
 }
 
-class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
+class StageState extends ConsumerState<Stage>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _zoomMotion;
   Matrix4Tween? _zoomPath;
 
@@ -64,6 +65,8 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
         _ZoomStatus(zoom: widget.zoom, compact: widget.compact),
       ];
 
+  /// Whether another screen is in front of the stage.
+  bool _covered = false;
   Size _viewport = Size.zero;
   double _pixelRatio = 1;
   Timer? _resizing;
@@ -71,6 +74,9 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   /// The photo on the stage and the file it is shown from.
   ({String id, String path})? _shown;
   ValueListenable<StagePhoto>? _shownPhoto;
+
+  /// The id of the photo whose size the zoom was told last.
+  String? _sizedPhoto;
   final _exposures = <String, ProviderSubscription<Object?>>{};
   late bool _zoomed = widget.zoom.zoomed;
   late bool _hold = widget.zoom.hold;
@@ -78,6 +84,7 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _zoomMotion = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 150),
@@ -102,9 +109,26 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Animations are off on a screen that nobody can see.
+    final covered = !TickerMode.valuesOf(context).enabled;
+    if (covered == _covered) return;
+    _covered = covered;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _covered ? _rest() : _load();
+    });
+  }
+
+  @override
+  void didHaveMemoryPressure() =>
+      ref.read(previewRepositoryProvider).releaseMemory();
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.zoom.removeListener(_onZoom);
-    _shownPhoto?.removeListener(_onImage);
+    _rest();
     _resizing?.cancel();
     _zoomMotion.dispose();
     _swipe.dispose();
@@ -145,23 +169,18 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
   void _load() {
     final state = ref.read(cullControllerProvider);
     final photo = state.currentPair;
-    if (photo == null || _viewport.isEmpty) return;
+    if (photo == null || _viewport.isEmpty || _covered) return;
 
     final path = previewPathFor(photo, state.source);
     final next = likelyNext(state);
     if (path != _shown?.path) {
-      final samePhoto = photo.id == _shown?.id;
       _shown = (id: photo.id, path: path);
-      _shownPhoto?.removeListener(_onImage);
-      _shownPhoto = widget.images.photo(path)..addListener(_onImage);
-      _showSize(samePhoto: samePhoto);
-      if (_shownPhoto!.value.unavailable) {
-        // Reading it ahead of time may have failed only because its drive was
-        // gone for a moment.
-        ref
-          ..invalidate(previewProvider(path))
-          ..invalidate(exifProvider(photo.primary.path));
-      }
+      _shownPhoto?.removeListener(_showSize);
+      _shownPhoto = widget.images.photo(path)..addListener(_showSize);
+      _showSize();
+      // Reading it ahead of time may have failed only because its drive was
+      // gone for a moment.
+      if (_shownPhoto!.value.unavailable) _tryAgain();
     }
     widget.images.update(
       [
@@ -190,16 +209,33 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
     }
   }
 
+  /// Gives back what is only needed while the photo is in sight.
+  void _rest() {
+    _shownPhoto?.removeListener(_showSize);
+    _shown = _shownPhoto = null;
+    widget.images.rest();
+  }
+
+  /// Reads the photo on the stage once more.
+  void _tryAgain() {
+    final CullState(:currentPair, :source) = ref.read(cullControllerProvider);
+    if (currentPair == null) return;
+    ref
+      ..invalidate(previewProvider(previewPathFor(currentPair, source)))
+      ..invalidate(exifProvider(currentPair.primary.path));
+  }
+
   /// The RAW of a photo shown from its JPG, or the other way round.
   static String? _otherPath(PhotoPair photo, String path) => photo.isPair
       ? (path == photo.jpg!.path ? photo.raw!.path : photo.jpg!.path)
       : null;
 
-  void _onImage() => _showSize(samePhoto: false);
-
-  void _showSize({required bool samePhoto}) {
-    final size = _shownPhoto?.value.size;
-    if (size != null) widget.zoom.show(size, samePhoto: samePhoto);
+  /// Tells the zoom how large the photo is, once that has been read.
+  void _showSize() {
+    final (id, size) = (_shown?.id, _shownPhoto?.value.size);
+    if (size == null) return;
+    widget.zoom.show(size, samePhoto: id == _sizedPhoto);
+    _sizedPhoto = id;
   }
 
   // ---- Zoom ----------------------------------------------------------------
@@ -361,7 +397,12 @@ class StageState extends ConsumerState<Stage> with TickerProviderStateMixin {
                   _NotSharpYet(
                     key: ValueKey(path),
                     image: widget.images.photo(path),
-                    unavailable: _Unavailable(photo: photo, path: path),
+                    unavailable: (problem) => _Unavailable(
+                      problem,
+                      photo: photo,
+                      path: path,
+                      onTryAgain: _tryAgain,
+                    ),
                   ),
                   ..._controls,
                 ],
@@ -585,7 +626,7 @@ class _NotSharpYet extends StatefulWidget {
   });
 
   final ValueListenable<StagePhoto> image;
-  final Widget unavailable;
+  final Widget Function(PhotoProblem problem) unavailable;
 
   @override
   State<_NotSharpYet> createState() => _NotSharpYetState();
@@ -615,7 +656,9 @@ class _NotSharpYetState extends State<_NotSharpYet> {
     return ValueListenableBuilder(
       valueListenable: widget.image,
       builder: (context, shown, _) {
-        if (shown.unavailable) return widget.unavailable;
+        if (shown.problem case final problem?) {
+          return widget.unavailable(problem);
+        }
         if (shown.sharp || !_late) return const SizedBox.shrink();
         return Align(
           alignment: Alignment.bottomCenter,
@@ -643,16 +686,24 @@ class _NotSharpYetState extends State<_NotSharpYet> {
   }
 }
 
-/// Stands in for a photo whose file holds nothing that can be shown.
+/// Stands in for a photo of which nothing can be shown, and says why.
 class _Unavailable extends ConsumerWidget {
-  const _Unavailable({required this.photo, required this.path});
+  const _Unavailable(
+    this.problem, {
+    required this.photo,
+    required this.path,
+    required this.onTryAgain,
+  });
 
+  final PhotoProblem problem;
   final PhotoPair photo;
   final String path;
+  final VoidCallback onTryAgain;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isRaw = path == photo.raw?.path;
+    final unreadable = problem == PhotoProblem.unreadable;
     final text = Theme.of(context).textTheme;
     return Center(
       child: SingleChildScrollView(
@@ -667,25 +718,45 @@ class _Unavailable extends ConsumerWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              isRaw
-                  ? 'This RAW file has no preview to show'
-                  : 'This JPG can’t be shown',
+              switch (problem) {
+                PhotoProblem.unreadable when isRaw =>
+                  'This RAW file can’t be read',
+                PhotoProblem.unreadable => 'This JPG can’t be read',
+                PhotoProblem.noPreview when isRaw =>
+                  'This RAW file has no preview to show',
+                PhotoProblem.noPreview => 'This JPG can’t be shown',
+              },
               textAlign: TextAlign.center,
               style: text.titleMedium,
             ),
             const SizedBox(height: 4),
             Text(
-              'You can still keep or skip the photo.',
+              unreadable
+                  ? 'It may have been moved, or its drive may be disconnected.'
+                  : 'You can still keep or skip the photo.',
               textAlign: TextAlign.center,
               style: text.bodyMedium?.copyWith(color: AppColors.inkMuted),
             ),
-            if (photo.isPair) ...[
+            if (unreadable || photo.isPair) ...[
               const SizedBox(height: 16),
-              OutlinedButton(
-                onPressed: () => ref
-                    .read(cullControllerProvider.notifier)
-                    .setSource(isRaw ? PhotoSource.jpg : PhotoSource.raw),
-                child: Text(isRaw ? 'Show the JPG' : 'Show the RAW'),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (unreadable)
+                    OutlinedButton(
+                      onPressed: onTryAgain,
+                      child: const Text('Try again'),
+                    ),
+                  if (photo.isPair)
+                    OutlinedButton(
+                      onPressed: () => ref
+                          .read(cullControllerProvider.notifier)
+                          .setSource(isRaw ? PhotoSource.jpg : PhotoSource.raw),
+                      child: Text(isRaw ? 'Show the JPG' : 'Show the RAW'),
+                    ),
+                ],
               ),
             ],
           ],
@@ -801,27 +872,33 @@ class _ZoomStatus extends StatelessWidget {
                       style: DataText.medium.copyWith(color: color),
                     ),
                   ),
-                MergeSemantics(
-                  child: Tooltip(
-                    message: hold
-                        ? 'Let the next photo open in full again'
-                        : 'Show the next photos at this zoom and position',
-                    child: TextButton.icon(
-                      onPressed: () => zoom.hold = !hold,
-                      style: TextButton.styleFrom(foregroundColor: color),
-                      icon: Icon(
-                        hold ? Icons.lock_outline : Icons.lock_open,
-                        size: 16,
-                      ),
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(hold ? 'Zoom held' : 'Hold zoom'),
-                          if (!compact) ...const [
-                            SizedBox(width: 8),
-                            KeyCap('L'),
+                Flexible(
+                  child: MergeSemantics(
+                    child: Tooltip(
+                      message: hold
+                          ? 'Let the next photo open in full again'
+                          : 'Show the next photos at this zoom and position',
+                      child: TextButton.icon(
+                        onPressed: () => zoom.hold = !hold,
+                        style: TextButton.styleFrom(foregroundColor: color),
+                        icon: Icon(
+                          hold ? Icons.lock_outline : Icons.lock_open,
+                          size: 16,
+                        ),
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: _TextIfItFits(
+                                hold ? 'Zoom held' : 'Hold zoom',
+                              ),
+                            ),
+                            if (!compact) ...const [
+                              SizedBox(width: 8),
+                              KeyCap('L'),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -831,6 +908,32 @@ class _ZoomStatus extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Text that is left out where there is no room for all of it. A screen reader
+/// says it all the same.
+class _TextIfItFits extends StatelessWidget {
+  const _TextIfItFits(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    var style = DefaultTextStyle.of(context).style;
+    if (MediaQuery.boldTextOf(context)) {
+      style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+    }
+    final width = TextPainter.computeWidth(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => width <= constraints.maxWidth
+          ? Text(text)
+          : Semantics(label: text),
     );
   }
 }

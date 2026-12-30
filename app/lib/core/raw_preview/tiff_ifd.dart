@@ -84,6 +84,9 @@ class Tiff {
 
   /// How to turn the picture for display, numbered 1 to 8 as in EXIF, 1 being
   /// upright already. Null when that is not recorded.
+  ///
+  /// Takes a number of any type, because it is the app that passes it on from a
+  /// RAW file to its preview. For a JPEG it is up to the decoder.
   int? get orientation {
     final value = directory(first)?.integer(0x0112);
     return value == null || value < 1 || value > 8 ? null : value;

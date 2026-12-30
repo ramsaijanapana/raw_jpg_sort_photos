@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -6,11 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:photo_sorter/core/exif_reader.dart';
 import 'package:photo_sorter/core/models.dart';
 import 'package:photo_sorter/state/cull_controller.dart';
+import 'package:photo_sorter/state/shell_controller.dart';
 import 'package:photo_sorter/ui/review/stage.dart';
 import 'package:photo_sorter/ui/review/stage_images.dart';
 import 'package:photo_sorter/ui/review/stage_zoom.dart';
+import 'package:photo_sorter/ui/widgets/key_cap.dart';
 
 import 'harness.dart';
 
@@ -121,6 +125,27 @@ void main() {
     await review.open(folder);
     await _ready(review, [1]);
     expect(_zoom(tester).photoRect.size.aspectRatio, closeTo(2 / 3, 0.01));
+  });
+
+  testWidgets('another card never shows the exposure of the one before',
+      (tester) async {
+    final folder = makeShoot(1);
+    FutureOr<ExifSummary?> card = exposure;
+    final review = await ReviewTester.pump(
+      tester,
+      folder: folder,
+      details: (_) => card,
+    );
+    expect(find.text('ISO 100'), findsOneWidget);
+
+    // In the same drive, with the same names, but slower to answer.
+    final read = Completer<ExifSummary?>();
+    card = read.future;
+    await review.open(folder);
+    expect(find.text('ISO 100'), findsNothing);
+    read.complete(const ExifSummary(iso: 'ISO 6400'));
+    await review.settle();
+    expect(find.text('ISO 6400'), findsOneWidget);
   });
 
   testWidgets('another folder comes first, and nothing of the last one is read',
@@ -402,6 +427,81 @@ void main() {
       expect(find.text('Zoom held'), findsNothing);
     });
 
+    testWidgets('stays with the photo when R shows its other file',
+        (tester) async {
+      // What the RAW files of many cameras hold is smaller than the JPG.
+      final small = await tester.runAsync(() => makePreview(1500, 1000));
+      review = await ReviewTester.pump(
+        tester,
+        folder: makeShoot(3),
+        previews: (path) => switch (p.basename(path)) {
+          'DSC0002.ARW' => Completer<Never>().future,
+          final name => name.endsWith('.ARW') ? small : preview,
+        },
+      );
+      await _ready(review, [1]);
+      final stage = tester.getRect(find.byType(Stage));
+      await tester.tapAt(stage.center + const Offset(200, 90));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(stage.center + const Offset(200, 90));
+      await review.settle();
+      await _ready(review, [1], full: true);
+      final zoomed = _zoom(tester).value.clone();
+      expect(_zoom(tester).percent, 100);
+
+      await review.press(LogicalKeyboardKey.keyR);
+      await _ready(review, [1], full: true);
+      expect(_zoom(tester).percent, 200);
+      expect(_zoom(tester).value, matrixMoreOrLessEquals(zoomed, epsilon: 1));
+
+      // Another photo is shown at the same percentage, also when only its
+      // second file can be read.
+      await review.press(LogicalKeyboardKey.keyL);
+      await review.press(LogicalKeyboardKey.arrowRight);
+      await review.press(LogicalKeyboardKey.keyR);
+      await _ready(review, [2], full: true);
+      expect(_zoom(tester).percent, 200);
+    });
+
+    for (final (size, hasWords, hasKey) in const [
+      (Size(1100, 760), true, true),
+      (Size(740, 360), true, false),
+      (Size(667, 375), false, false),
+      (Size(568, 320), false, false),
+    ]) {
+      testWidgets(
+          'is noted as far as there is room for large text, in a window '
+          '${size.width.round()} wide', (tester) async {
+        final semantics = tester.ensureSemantics();
+        final review = await ReviewTester.pump(
+          tester,
+          inApp: true,
+          folder: makeShoot(2),
+          size: size,
+          textScale: 2,
+          previews: (_) => preview,
+        );
+        await review.settle();
+        await review.press(LogicalKeyboardKey.space);
+        for (final (words, tip) in [
+          ('Hold zoom', 'Show the next photos at this zoom and position'),
+          ('Zoom held', 'Let the next photo open in full again'),
+        ]) {
+          // Whatever overflows fails the test by itself.
+          expect(find.text('100%'), findsOneWidget);
+          final button = find.byTooltip(tip);
+          Finder inside(Finder what) =>
+              find.descendant(of: button, matching: what);
+          expect(inside(find.text(words)), hasWords ? findsOne : findsNothing);
+          expect(inside(find.byType(KeyCap)), hasKey ? findsOne : findsNothing);
+          expect(find.semantics.byLabel(RegExp(words)), findsOne);
+          await tester.tap(button);
+          await review.settle();
+        }
+        semantics.dispose();
+      });
+    }
+
     testWidgets('is held across the contact sheet', (tester) async {
       await open(tester);
       await review.press(LogicalKeyboardKey.space);
@@ -425,6 +525,124 @@ void main() {
       await tester.pump();
       expect(_zoom(tester).percent, 100);
     });
+  });
+
+  group('photos in full size are given back', () {
+    late ReviewTester review;
+    late StageImages images;
+
+    /// The numbers of the photos that are held in full size.
+    Set<int> inFull() => {
+          for (final (i, photo) in review.state.pairs.indexed)
+            if (images.photo(photo.jpg!.path).value.full != null) i + 1,
+        };
+
+    /// Holds the zoom, so that the next photos are decoded in full as well.
+    Future<void> zoomIn(WidgetTester tester) async {
+      review = await ReviewTester.pump(
+        tester,
+        inApp: true,
+        folder: makeShoot(5),
+        previews: (_) => preview,
+      );
+      images = tester.widget<Stage>(find.byType(Stage)).images;
+      await review.press(LogicalKeyboardKey.space);
+      await review.press(LogicalKeyboardKey.keyL);
+      await _ready(review, [1, 2, 3], full: true);
+    }
+
+    Future<void> leaveAndComeBack(
+      WidgetTester tester, {
+      required void Function() leave,
+      required void Function() comeBack,
+    }) async {
+      await zoomIn(tester);
+      final before = [
+        for (final photo in review.state.pairs.take(3))
+          images.photo(photo.jpg!.path).value.full!,
+      ];
+      leave();
+      await review.settle();
+      expect(inFull(), isEmpty);
+      expect(before.every((image) => image.debugDisposed), isTrue);
+      await review.catchUp();
+      expect(inFull(), isEmpty, reason: 'nobody can see them');
+
+      comeBack();
+      await review.settle();
+      expect(_decodedWidth(tester), greaterThan(256), reason: 'at once');
+      await _ready(review, [1, 2, 3], full: true);
+      expect(_decodedWidth(tester), 3000);
+    }
+
+    testWidgets('on the contact sheet', (tester) async {
+      await leaveAndComeBack(
+        tester,
+        leave: () => review.controller.setLayout(ReviewLayout.sheet),
+        comeBack: () => review.controller.setLayout(ReviewLayout.single),
+      );
+    });
+
+    testWidgets('on the Sort screen', (tester) async {
+      ShellController tabs() =>
+          review.container.read(shellTabProvider.notifier);
+      await leaveAndComeBack(
+        tester,
+        leave: () => tabs().show(ShellTab.sort),
+        comeBack: () => tabs().show(ShellTab.review),
+      );
+    });
+
+    testWidgets('when the system asks for memory', (tester) async {
+      await zoomIn(tester);
+      final repository = review.container.read(previewRepositoryProvider);
+      final path = review.state.pairs.first.jpg!.path;
+      await tester.runAsync(() => repository.load(path));
+      expect(repository.peek(path), isNotNull);
+
+      tester.binding.handleMemoryPressure();
+      await review.catchUp();
+      expect(inFull(), {1}, reason: 'it is on the screen');
+      expect(_decodedWidth(tester), 3000);
+      expect(repository.peek(path), isNull);
+      for (final number in [2, 3]) {
+        final photo = review.state.pairs[number - 1].jpg!.path;
+        expect(images.photo(photo).value.sharp, isFalse);
+      }
+
+      // Needed again.
+      await review.press(LogicalKeyboardKey.arrowRight);
+      await _ready(review, [2, 3, 4], full: true);
+      expect(_decodedWidth(tester), 3000);
+
+      // In sight is only the small version now.
+      await review.press(LogicalKeyboardKey.space);
+      tester.binding.handleMemoryPressure();
+      await review.catchUp();
+      expect(inFull(), isEmpty);
+      expect(_decodedWidth(tester), inExclusiveRange(256, 3000));
+    });
+  });
+
+  testWidgets('a photo that was loading as the screen was left is there later',
+      (tester) async {
+    final read = Completer<PreviewData?>();
+    final review = await ReviewTester.pump(
+      tester,
+      inApp: true,
+      folder: makeShoot(1),
+      previews: (_) => read.future,
+    );
+    final tabs = review.container.read(shellTabProvider.notifier)
+      ..show(ShellTab.sort);
+    await review.settle();
+    read.complete(preview);
+    await review.catchUp();
+    tabs.show(ShellTab.review);
+    await review.settle();
+    await _ready(review, [1]);
+    expect(_decodedWidth(tester), greaterThan(256));
+    expect(_zoom(tester).percent, isNotNull, reason: 'it knows the size');
   });
 
   group('swiping', () {
@@ -640,17 +858,44 @@ void main() {
       expect(_decodedWidth(tester), greaterThan(256));
     });
 
-    testWidgets('a file that can’t be read counts as such', (tester) async {
+    testWidgets('a file that can’t be read is not called one without',
+        (tester) async {
+      var connected = false;
       final review = await ReviewTester.pump(
         tester,
-        folder: makeShoot(1, jpgOnly: {1}),
-        previews: (_) => Future.error(Exception('Permission denied')),
+        folder: makeShoot(3, rawOnly: {1}, jpgOnly: {2}),
+        previews: (path) => connected
+            ? preview
+            : Future.error(PathNotFoundException(path, const OSError('Gone'))),
       );
-      final problem = find.text('This JPG can’t be shown');
-      await review.catchUp(() => problem.evaluate().isNotEmpty);
-      expect(problem, findsOneWidget);
-      expect(find.textContaining('Show the'), findsNothing);
-      expect(find.textContaining('Permission'), findsNothing);
+      for (final (kind, hasOther) in [
+        ('RAW file', false),
+        ('JPG', false),
+        ('JPG', true),
+      ]) {
+        final problem = find.text('This $kind can’t be read');
+        await review.catchUp(() => problem.evaluate().isNotEmpty);
+        expect(problem, findsOneWidget);
+        expect(
+          find.text('It may have been moved, or its drive may be disconnected.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('preview'), findsNothing);
+        expect(find.textContaining('Gone'), findsNothing);
+        expect(find.text('Show the RAW'), hasOther ? findsOne : findsNothing);
+        if (!hasOther) await review.press(LogicalKeyboardKey.arrowRight);
+      }
+
+      // Still not there.
+      await tester.tap(find.text('Try again'));
+      await review.catchUp();
+      expect(find.text('This JPG can’t be read'), findsOneWidget);
+
+      connected = true;
+      await tester.tap(find.text('Try again'));
+      await _ready(review, [3]);
+      expect(find.text('This JPG can’t be read'), findsNothing);
+      expect(_decodedWidth(tester), greaterThan(256));
     });
   });
 
