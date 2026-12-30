@@ -753,6 +753,23 @@ void main() {
       expect(sort.asked, ['pickInput', 'start', 'cancel']);
     });
 
+    testWidgets('options that are locked let go of it', (tester) async {
+      final container =
+          await pumpApp(tester, sort: situations['ready to move']);
+      final sort = fakeSortOf(container);
+      // Change, then the destination, there and back.
+      await press(tester, LogicalKeyboardKey.tab, times: 2);
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      await press(tester, LogicalKeyboardKey.arrowUp);
+      expect(sort.asked, ['pickOutput', 'clearOutput']);
+
+      sort.show(situations['sorting']!);
+      await tester.pump();
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      expect(tester.takeException(), isNull);
+      expect(sort.asked, ['pickOutput', 'clearOutput']);
+    });
+
     testWidgets('Tab goes round the whole window', (tester) async {
       final container =
           await pumpApp(tester, sort: situations['ready to move']);
