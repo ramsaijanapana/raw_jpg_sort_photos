@@ -172,6 +172,10 @@ class _WideLayout extends StatelessWidget {
   Widget _panel(BuildContext context) {
     const beside = EdgeInsets.symmetric(horizontal: 8);
     const problemPadding = EdgeInsets.fromLTRB(8, 0, 8, 24);
+    // On a phone held sideways, the progress leaves no room for the choices,
+    // which are locked meanwhile anyway.
+    final isAlone =
+        status.state.busy && MediaQuery.sizeOf(context).height < lowHeight;
     // One fades out before the other fades in, or their texts would mix.
     const half = Interval(0.5, 1);
     return AnimatedSwitcher(
@@ -182,15 +186,17 @@ class _WideLayout extends StatelessWidget {
         alignment: Alignment.topCenter,
         children: [...previous, ?current],
       ),
-      child: status.isSettled
+      child: status.isSettled || isAlone
           ? SingleChildScrollView(
-              key: const ValueKey('settled'),
+              key: ValueKey(isAlone ? 'busy' : 'settled'),
               child: Column(
                 children: [
                   ProblemBanner(status, padding: problemPadding),
                   Padding(padding: beside, child: MainAction(status)),
-                  const SizedBox(height: 12),
-                  NextSteps(status),
+                  if (!isAlone) ...[
+                    const SizedBox(height: 12),
+                    NextSteps(status),
+                  ],
                 ],
               ),
             )

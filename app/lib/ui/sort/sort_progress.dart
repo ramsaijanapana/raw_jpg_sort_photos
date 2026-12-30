@@ -62,16 +62,21 @@ class _SortProgressViewState extends ConsumerState<SortProgressView> {
         ),
         if (widget.onStop != null) ...[
           const SizedBox(height: 12),
-          SizedBox(
-            height: 44,
-            child: OutlinedButton(
-              onPressed: _stopping
-                  ? null
-                  : () {
-                      setState(() => _stopping = true);
-                      widget.onStop!();
-                    },
-              child: Text(_stopping ? 'Stopping after this file' : 'Stop'),
+          OutlinedButton(
+            style: const ButtonStyle(
+              minimumSize: WidgetStatePropertyAll(Size(64, 44)),
+              visualDensity: VisualDensity.standard,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: _stopping
+                ? null
+                : () {
+                    setState(() => _stopping = true);
+                    widget.onStop!();
+                  },
+            child: Text(
+              _stopping ? 'Stopping after this file' : 'Stop',
+              textAlign: TextAlign.center,
             ),
           ),
         ],
